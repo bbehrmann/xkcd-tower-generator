@@ -78,18 +78,28 @@ def generate_html_tower(
 
     total_tower_h = num_layers * (BLOCK_H_PX + LAYER_GAP)
 
-    canvas_w = int(max_layer_px + PADDING * 2 + 100)
+    ANNOTATION_MARGIN = 260  # right-side space for annotation text
+    canvas_w = int(max_layer_px + PADDING * 2 + ANNOTATION_MARGIN)
     canvas_h = int(total_tower_h + PADDING * 2 + 120)
     center_x = PADDING + max_layer_px / 2
 
+    # Find the narrowest block (the exaggerated one) — it's always placed
+    # at the far right of its layer by assign_tower_positions, so the
+    # annotation arrow won't overlap other blocks.
+    narrowest_block = min(blocks, key=lambda b: b.block_width)
+
     # Build block data as JSON for Matter.js
     block_data_list = []
-    critical_annotation = None
+    annotation_target = None
 
     for layer_idx in range(num_layers):
         layer_blocks = layers.get(layer_idx, [])
         if not layer_blocks:
             continue
+
+        # Sort by column so blocks render left-to-right in assigned order
+        # (narrowest block is last column = far right)
+        layer_blocks.sort(key=lambda b: b.tower_column)
 
         n = len(layer_blocks)
         row_w = sum(b.block_width * PX_PER_UNIT for b in layer_blocks) + max(0, n - 1) * BLOCK_GAP
@@ -127,16 +137,16 @@ def generate_html_tower(
                 "info": td,
             })
 
-            if block.risk_level == "critical":
-                if critical_annotation is None or layer_idx < critical_annotation["layer"]:
-                    critical_annotation = {
-                        "cx": round(bx + block_w_px / 2, 1),
-                        "cy": round(by + BLOCK_H_PX / 2, 1),
-                        "layer": layer_idx,
-                        "name": block.name,
-                        "maintainers": block.maintainer_count,
-                        "days": block.days_since_update,
-                    }
+            # Track the narrowest block for annotation
+            if block is narrowest_block:
+                annotation_target = {
+                    "cx": round(bx + block_w_px / 2, 1),
+                    "cy": round(by + BLOCK_H_PX / 2, 1),
+                    "layer": layer_idx,
+                    "name": block.name,
+                    "maintainers": block.maintainer_count,
+                    "days": block.days_since_update,
+                }
 
             x += block_w_px + BLOCK_GAP
 
@@ -173,7 +183,7 @@ def generate_html_tower(
     )
 
     # Annotation data
-    annotation_json = json.dumps(critical_annotation) if critical_annotation else "null"
+    annotation_json = json.dumps(annotation_target) if annotation_target else "null"
 
     block_data_json = json.dumps(block_data_list)
 
@@ -339,6 +349,7 @@ def generate_html_tower(
       Runner = Matter.Runner,
       Bodies = Matter.Bodies,
       Body = Matter.Body,
+      Sleeping = Matter.Sleeping,
       Composite = Matter.Composite,
       Mouse = Matter.Mouse,
       MouseConstraint = Matter.MouseConstraint,
@@ -346,7 +357,12 @@ def generate_html_tower(
       Query = Matter.Query;
 
   var canvas = document.getElementById('tower-canvas');
-  var engine = Engine.create({{ gravity: {{ x: 0, y: 1.5 }} }});
+
+  // Enable sleeping so bodies rest without being static
+  var engine = Engine.create({{
+    gravity: {{ x: 0, y: 1.5 }},
+    enableSleeping: true,
+  }});
 
   var render = Render.create({{
     canvas: canvas,
@@ -356,7 +372,7 @@ def generate_html_tower(
       height: CANVAS_H,
       wireframes: false,
       background: '#ffffff',
-      pixelRatio: window.devicePixelRatio || 1,
+      pixelRatio: 1,
     }}
   }});
 
@@ -375,10 +391,17 @@ def generate_html_tower(
   var wallR = Bodies.rectangle(CANVAS_W + 10, CANVAS_H / 2, 20, CANVAS_H * 2, {{
     isStatic: true, render: {{ visible: false }}, label: '__wall__',
   }});
+  // Floor below ground to catch falling blocks
+  var floor = Bodies.rectangle(CANVAS_W / 2, CANVAS_H + 50, CANVAS_W * 3, 100, {{
+    isStatic: true, render: {{ visible: false }}, label: '__floor__',
+  }});
 
-  Composite.add(engine.world, [ground, wallL, wallR]);
+  Composite.add(engine.world, [ground, wallL, wallR, floor]);
 
-  // --- Create block bodies ---
+  // --- Create block bodies as sleeping (not static) ---
+  // Sleeping bodies stay still until something collides with them.
+  // This avoids the explosive overlap-resolution that happens when
+  // switching many bodies from static to dynamic at once.
   var blockBodies = [];
   BLOCK_DATA.forEach(function(b) {{
     var body = Bodies.rectangle(b.x, b.y, b.width, b.height, {{
@@ -393,7 +416,7 @@ def generate_html_tower(
       restitution: 0.05,
       density: 0.005,
       label: b.id,
-      isStatic: true,  // Start frozen
+      isSleeping: true,
     }});
     body._blockData = b;
     blockBodies.push(body);
@@ -412,14 +435,10 @@ def generate_html_tower(
   Composite.add(engine.world, mouseConstraint);
   render.mouse = mouse;
 
-  // Unfreeze all blocks on first drag
-  var unfrozen = false;
+  // Wake up the dragged body (sleeping neighbours wake naturally on collision)
   Events.on(mouseConstraint, 'startdrag', function(e) {{
-    if (!unfrozen) {{
-      unfrozen = true;
-      blockBodies.forEach(function(b) {{
-        Body.setStatic(b, false);
-      }});
+    if (e.body) {{
+      Sleeping.set(e.body, false);
     }}
   }});
 
@@ -467,7 +486,8 @@ def generate_html_tower(
       ctx.restore();
     }});
 
-    // Draw annotation arrow if present
+    // Draw annotation arrow if present — arrow goes from the block
+    // (which is at the far right of its layer) rightward to the text.
     if (ANNOTATION) {{
       var annBody = null;
       blockBodies.forEach(function(b) {{
@@ -478,23 +498,26 @@ def generate_html_tower(
       if (annBody) {{
         var ax = annBody.position.x;
         var ay = annBody.position.y;
-        var annTextX = CANVAS_W - 200;
+        var bw = annBody._blockData.width;
+        // Start arrow from the right edge of the block
+        var arrowStartX = ax + bw / 2 + 4;
+        var annTextX = arrowStartX + 40;
         var annTextY = ay;
 
         ctx.save();
         ctx.strokeStyle = '#333';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(ax, ay);
+        ctx.moveTo(arrowStartX, ay);
         ctx.lineTo(annTextX - 5, annTextY);
         ctx.stroke();
 
-        // Arrowhead
+        // Arrowhead pointing left (toward the block)
         ctx.fillStyle = '#333';
         ctx.beginPath();
-        ctx.moveTo(ax + 8, ay - 4);
-        ctx.lineTo(ax, ay);
-        ctx.lineTo(ax + 8, ay + 4);
+        ctx.moveTo(arrowStartX, ay);
+        ctx.lineTo(arrowStartX + 7, ay - 4);
+        ctx.lineTo(arrowStartX + 7, ay + 4);
         ctx.fill();
 
         ctx.font = "11px 'Comic Neue', 'Comic Sans MS', cursive";

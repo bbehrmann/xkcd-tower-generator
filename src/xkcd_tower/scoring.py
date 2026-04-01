@@ -9,6 +9,7 @@ from .registry import PackageMetadata
 MIN_BLOCK_WIDTH = 0.4
 MAX_BLOCK_WIDTH = 2.5
 DEFAULT_BLOCK_WIDTH = 1.0
+EXAGGERATED_MIN_WIDTH = 0.2  # extra-narrow for the single smallest package
 BLOCK_HEIGHT = 0.5
 
 
@@ -170,59 +171,63 @@ def build_reverse_dep_map(
 
 
 def compute_proportional_widths(blocks: list[BlockInfo]) -> None:
-    """Set each block's width proportional to its package size (log-scaled, median-normalized)."""
+    """Set each block's width proportional to its package size.
+
+    Uses a power curve (size^0.3) normalized to the median so that large
+    packages are visibly wider than small ones — e.g. a 24 MB package will
+    be roughly 4x wider than a 100 KB package.
+
+    The single smallest package gets an exaggerated narrow width to
+    emphasize the "one tiny thing holding everything up" XKCD #2347 effect.
+    """
     import statistics
 
     sizes = [b.size_bytes for b in blocks if b.size_bytes > 0]
     if not sizes:
         return
 
-    log_sizes = [math.log1p(s) for s in sizes]
-    median_log = statistics.median(log_sizes)
-    if median_log <= 0:
+    # Power curve: size^0.3 preserves dramatic differences while
+    # preventing extreme outliers from dominating.
+    POWER = 0.3
+    powered = [s ** POWER for s in sizes]
+    median_pow = statistics.median(powered)
+    if median_pow <= 0:
         return
 
     for b in blocks:
         if b.size_bytes > 0:
-            ratio = math.log1p(b.size_bytes) / median_log
+            ratio = (b.size_bytes ** POWER) / median_pow
             b.block_width = max(MIN_BLOCK_WIDTH, min(MAX_BLOCK_WIDTH, ratio * DEFAULT_BLOCK_WIDTH))
         else:
             b.block_width = DEFAULT_BLOCK_WIDTH
 
-
-def _center_weighted_sort(layer_blocks: list[BlockInfo]) -> list[BlockInfo]:
-    """Sort blocks so wider ones are in the center for visual stability."""
-    by_width = sorted(layer_blocks, key=lambda b: b.block_width, reverse=True)
-    n = len(by_width)
-    result = [None] * n
-    mid = n // 2
-    left = mid
-    right = mid + 1
-    for i, b in enumerate(by_width):
-        if i % 2 == 0:
-            result[left] = b
-            left -= 1
-        else:
-            if right < n:
-                result[right] = b
-                right += 1
-            else:
-                result[left] = b
-                left -= 1
-    return [b for b in result if b is not None]
+    # Exaggerate the single highest-risk package (oldest, most fragile) to
+    # make it visually tiny — the "one person in Nebraska" from XKCD #2347.
+    # Among critical-risk blocks, pick the stalest; fall back to highest
+    # combined risk if nothing is critical.
+    critical = [b for b in blocks if b.risk_level == "critical"]
+    if critical:
+        nebraska = max(critical, key=lambda b: b.staleness_score * 0.6 + b.fragility_score * 0.4)
+    else:
+        nebraska = max(blocks, key=lambda b: b.staleness_score * 0.6 + b.fragility_score * 0.4)
+    nebraska.block_width = EXAGGERATED_MIN_WIDTH
 
 
 def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
-    """Assign tower positions as a structurally-sound pyramid with variable-width blocks.
+    """Assign tower positions as a rectangular tower with variable-width blocks.
 
-    Uses greedy bin-packing: the bottom layer is widest, each layer above is
-    no wider than the layer below. Wider blocks are placed toward the center
-    of each layer for visual balance.
+    Uses greedy bin-packing with a uniform row budget so all layers are
+    roughly the same width (rectangular shape, not pyramid). The most
+    critical/fragile blocks go to the bottom layers.
+
+    The single smallest block (exaggerated narrow one) is always placed at
+    the far right of its layer so the annotation arrow can point to it
+    without overlapping other blocks.
     """
     if not blocks:
         return blocks
 
-    # Score blocks — most critical/fragile/stale go to the bottom (widest layer)
+    # Score blocks — most critical/fragile/stale go to the bottom
     for b in blocks:
         b._foundation_score = (
             b.criticality_score * 0.3
@@ -234,24 +239,28 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
     total_width = sum(b.block_width for b in sorted_blocks)
     total = len(sorted_blocks)
 
-    # Estimate number of layers from block count (triangular number)
-    est_layers = math.ceil((-1 + math.sqrt(1 + 8 * total)) / 2)
-    # Base layer budget: widest layer gets proportionally more width
-    base_budget = total_width * 2 / (est_layers + 1)
-    # Ensure base budget can fit at least the widest block
-    base_budget = max(base_budget, max(b.block_width for b in sorted_blocks))
+    # Target a rectangular tower: pick a row budget that gives roughly
+    # sqrt(total) layers for a squarish overall shape.
+    est_layers = max(2, math.ceil(math.sqrt(total)))
+    row_budget = total_width / est_layers
+    # Ensure the budget fits at least the widest block
+    row_budget = max(row_budget, max(b.block_width for b in sorted_blocks))
 
-    # Greedy layer-filling
+    # The narrowest block (exaggerated one) must go on layer 0 (bottom),
+    # far right, so the annotation arrow doesn't overlap the tower.
+    narrowest = min(blocks, key=lambda b: b.block_width)
+
+    # Pull the narrowest out of sorted order — we'll insert it into layer 0
+    remaining = [b for b in sorted_blocks if b is not narrowest]
+
+    # Greedy layer-filling with uniform row budget
     layers: list[list[BlockInfo]] = []
-    max_row_width = base_budget
     current_layer: list[BlockInfo] = []
     current_width = 0.0
 
-    for b in sorted_blocks:
-        if current_layer and current_width + b.block_width > max_row_width:
-            # Finish this layer, start next
+    for b in remaining:
+        if current_layer and current_width + b.block_width > row_budget:
             layers.append(current_layer)
-            max_row_width = current_width  # next layer is at most as wide
             current_layer = []
             current_width = 0.0
         current_layer.append(b)
@@ -260,20 +269,41 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
     if current_layer:
         layers.append(current_layer)
 
-    # Ensure pyramid property: each layer no wider than the one below
-    for i in range(1, len(layers)):
-        below_width = sum(b.block_width for b in layers[i - 1])
-        above_width = sum(b.block_width for b in layers[i])
-        if above_width > below_width:
-            # Move excess blocks down to the previous layer
-            while sum(b.block_width for b in layers[i]) > below_width and len(layers[i]) > 1:
-                overflow = layers[i].pop()
-                layers[i - 1].append(overflow)
+    # Insert narrowest into layer 0
+    if layers:
+        layers[0].append(narrowest)
+    else:
+        layers.append([narrowest])
 
-    # Assign positions — center-weight each layer for balance
+    # Assign positions — within each layer, place wider blocks toward the
+    # center; narrowest always goes to the far right of layer 0.
     for layer_idx, layer_blocks in enumerate(layers):
-        centered = _center_weighted_sort(layer_blocks)
-        for col, b in enumerate(centered):
+        # Sort by width descending, then interleave center-out
+        by_width = sorted(layer_blocks, key=lambda b: b.block_width, reverse=True)
+        n = len(by_width)
+        result = [None] * n
+        mid = n // 2
+        left = mid
+        right = mid + 1
+        for i, b in enumerate(by_width):
+            if i % 2 == 0:
+                result[left] = b
+                left -= 1
+            else:
+                if right < n:
+                    result[right] = b
+                    right += 1
+                else:
+                    result[left] = b
+                    left -= 1
+        ordered = [b for b in result if b is not None]
+
+        # Ensure the narrowest is at the far right of layer 0
+        if narrowest in ordered:
+            ordered.remove(narrowest)
+            ordered.append(narrowest)
+
+        for col, b in enumerate(ordered):
             b.tower_layer = layer_idx
             b.tower_column = col
 
