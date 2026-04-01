@@ -33,15 +33,16 @@ The pipeline flows through four stages, orchestrated by `cli.py`:
 
 4. **Render**: Three output backends:
    - `visualize.py` → matplotlib PNG with `plt.xkcd()` style
-   - `html_tower.py` → standalone HTML with SVG tower + sidebar detail panel + hover tooltips
+   - `html_tower.py` → standalone HTML with Matter.js physics canvas + sidebar detail panel + hover tooltips (blocks are draggable)
    - `visualize.py:generate_text_report()` → terminal text report
 
 Key data flow: `DependencyInfo` → `PackageMetadata` → `BlockInfo` (with scores + tower position) → output.
 
 ## Key Design Details
 
-- All tower blocks are uniform size (`BLOCK_WIDTH=1.0, BLOCK_HEIGHT=0.5`). Package size is only shown in tooltips, not block dimensions.
-- Risk level is `0.4 * staleness + 0.6 * fragility`. Thresholds: ≥0.7 = critical, ≥0.4 = warning.
-- Tower pyramid shape: base width derived from `base*(base+1)/2 >= total_deps`. Each layer narrows by one block.
+- Block widths are proportional to package size (log-scaled, median-normalized). Height is fixed. Bounds: `MIN_BLOCK_WIDTH=0.4`, `MAX_BLOCK_WIDTH=2.5`. `PX_PER_UNIT=56` in HTML output.
+- Risk level is `0.4 * staleness + 0.6 * fragility`. Thresholds: >=0.7 = critical, >=0.4 = warning.
+- Tower layout uses greedy bin-packing with variable-width blocks. Each layer is no wider than the one below. Wider blocks are center-weighted within each layer for visual balance.
 - Foundation score (determines bottom placement) = `0.3 * criticality + 0.4 * fragility + 0.3 * staleness`.
+- HTML output uses Matter.js for physics. Blocks start frozen (static) and become dynamic on first drag interaction. High friction (0.9) and static friction (2.0) keep the tower stable.
 - Python package names are PEP 503-normalized. Pyproject.toml parsing is regex-based (no TOML library dependency).

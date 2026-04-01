@@ -1,7 +1,8 @@
-"""Generate an interactive HTML/SVG dependency tower with hover tooltips."""
+"""Generate an interactive HTML dependency tower with Matter.js physics."""
 
 import html
 import json
+import math
 import random
 from .scoring import BlockInfo
 
@@ -22,6 +23,8 @@ HOVER_COLORS = {
     "warning": "#FFCA70",
     "critical": "#FF7777",
 }
+
+PX_PER_UNIT = 56  # pixels per 1.0 block_width unit
 
 
 def _block_tooltip_data(block: BlockInfo) -> dict:
@@ -49,15 +52,14 @@ def generate_html_tower(
     output_path: str = "dependency_tower.html",
     title: str = "YOUR PROJECT",
 ) -> str:
-    """Generate a standalone interactive HTML file with SVG tower."""
+    """Generate a standalone interactive HTML file with Matter.js physics tower."""
     if not blocks:
         return ""
 
-    # --- Layout constants (SVG pixels) ---
-    BLOCK_W_PX = 56   # uniform block width
-    BLOCK_H_PX = 32   # uniform block height
-    BLOCK_GAP = 3      # gap between blocks in a row
-    LAYER_GAP = 2      # gap between layers
+    # --- Layout constants (pixels) ---
+    BLOCK_H_PX = 32
+    BLOCK_GAP = 3
+    LAYER_GAP = 2
     PADDING = 60
 
     # Group blocks by layer
@@ -68,17 +70,20 @@ def generate_html_tower(
     max_layer = max(layers.keys()) if layers else 0
     num_layers = max_layer + 1
 
-    # Layer 0 is widest (bottom), each layer above is narrower → pyramid
-    max_blocks_in_layer = max(len(lb) for lb in layers.values()) if layers else 1
-    max_layer_px = max_blocks_in_layer * BLOCK_W_PX + (max_blocks_in_layer - 1) * BLOCK_GAP
+    # Compute max layer pixel width
+    max_layer_px = 0
+    for lb in layers.values():
+        row_w = sum(b.block_width * PX_PER_UNIT for b in lb) + max(0, len(lb) - 1) * BLOCK_GAP
+        max_layer_px = max(max_layer_px, row_w)
+
     total_tower_h = num_layers * (BLOCK_H_PX + LAYER_GAP)
 
-    svg_w = max_layer_px + PADDING * 2 + 320
-    svg_h = total_tower_h + PADDING * 2 + 80
+    canvas_w = int(max_layer_px + PADDING * 2 + 100)
+    canvas_h = int(total_tower_h + PADDING * 2 + 120)
     center_x = PADDING + max_layer_px / 2
 
-    # Build SVG elements — layer 0 at bottom of SVG
-    svg_rects = []
+    # Build block data as JSON for Matter.js
+    block_data_list = []
     critical_annotation = None
 
     for layer_idx in range(num_layers):
@@ -87,13 +92,14 @@ def generate_html_tower(
             continue
 
         n = len(layer_blocks)
-        row_w = n * BLOCK_W_PX + (n - 1) * BLOCK_GAP
+        row_w = sum(b.block_width * PX_PER_UNIT for b in layer_blocks) + max(0, n - 1) * BLOCK_GAP
 
         # Y: layer 0 at bottom
-        y = svg_h - PADDING - (layer_idx + 1) * (BLOCK_H_PX + LAYER_GAP)
+        y = canvas_h - PADDING - (layer_idx + 1) * (BLOCK_H_PX + LAYER_GAP)
         x = center_x - row_w / 2
 
         for block in layer_blocks:
+            block_w_px = block.block_width * PX_PER_UNIT
             bid = f"block-{block.name.replace('@', '_at_').replace('/', '_')}"
             color = COLORS[block.risk_level]
             edge = EDGE_COLORS[block.risk_level]
@@ -107,133 +113,43 @@ def generate_html_tower(
             bx = x + wobble_x
             by = y + wobble_y
 
-            svg_rects.append(
-                f'<rect id="{html.escape(bid)}" class="dep-block" '
-                f'x="{bx:.1f}" y="{by:.1f}" '
-                f'width="{BLOCK_W_PX}" height="{BLOCK_H_PX}" '
-                f'rx="3" ry="3" '
-                f'fill="{color}" stroke="{edge}" stroke-width="1.5" '
-                f'data-hover="{hover}" data-fill="{color}" '
-                f'data-info=\'{html.escape(json.dumps(td))}\' '
-                f'/>'
-            )
+            block_data_list.append({
+                "id": bid,
+                "x": round(bx + block_w_px / 2, 1),  # center x for Matter.js
+                "y": round(by + BLOCK_H_PX / 2, 1),   # center y for Matter.js
+                "width": round(block_w_px, 1),
+                "height": BLOCK_H_PX,
+                "color": color,
+                "edge": edge,
+                "hover": hover,
+                "label": block.label,
+                "risk": block.risk_level,
+                "info": td,
+            })
 
             if block.risk_level == "critical":
-                if critical_annotation is None or layer_idx < critical_annotation[2]:
-                    critical_annotation = (bx + BLOCK_W_PX / 2, by + BLOCK_H_PX / 2, layer_idx, block)
+                if critical_annotation is None or layer_idx < critical_annotation["layer"]:
+                    critical_annotation = {
+                        "cx": round(bx + block_w_px / 2, 1),
+                        "cy": round(by + BLOCK_H_PX / 2, 1),
+                        "layer": layer_idx,
+                        "name": block.name,
+                        "maintainers": block.maintainer_count,
+                        "days": block.days_since_update,
+                    }
 
-            x += BLOCK_W_PX + BLOCK_GAP
+            x += block_w_px + BLOCK_GAP
 
     # Platform
     plat_w = max_layer_px + 60
-    plat_x = center_x - plat_w / 2
-    plat_y = svg_h - PADDING - 4
-    platform_svg = (
-        f'<rect x="{plat_x:.1f}" y="{plat_y:.1f}" width="{plat_w:.1f}" height="10" '
-        f'rx="3" fill="#AAAAAA" stroke="#555" stroke-width="2"/>'
-    )
+    plat_x = center_x
+    plat_y = canvas_h - PADDING
 
-    # Title bracket at top
-    top_y = PADDING - 30
-    bracket_half = min(max_layer_px / 2 + 20, svg_w / 2 - 80)
-    title_svg = (
-        f'<line x1="{center_x - bracket_half:.1f}" y1="{top_y + 20}" '
-        f'x2="{center_x - bracket_half:.1f}" y2="{top_y}" stroke="#333" stroke-width="2"/>'
-        f'<line x1="{center_x + bracket_half:.1f}" y1="{top_y + 20}" '
-        f'x2="{center_x + bracket_half:.1f}" y2="{top_y}" stroke="#333" stroke-width="2"/>'
-        f'<line x1="{center_x - bracket_half:.1f}" y1="{top_y}" '
-        f'x2="{center_x + bracket_half:.1f}" y2="{top_y}" stroke="#333" stroke-width="2"/>'
-        f'<text x="{center_x:.1f}" y="{top_y - 8}" text-anchor="middle" '
-        f'font-size="18px" font-weight="bold" fill="#333" '
-        f'font-family="\'xkcd Script\', \'Comic Neue\', \'Comic Sans MS\', cursive">'
-        f'{html.escape(title)}</text>'
-    )
-
-    # Annotation arrow for most critical block
-    annotation_svg = ""
-    if critical_annotation:
-        cx, cy, _, cblock = critical_annotation
-        ann_x = center_x + max_layer_px / 2 + 30
-        ann_y = cy
-
-        if cblock.maintainer_count <= 1 and cblock.days_since_update > 365:
-            years = cblock.days_since_update // 365
-            ann_lines = [
-                "A PROJECT SOME RANDOM PERSON",
-                "HAS BEEN THANKLESSLY",
-                f"MAINTAINING SINCE ~{2026 - years}",
-            ]
-        elif cblock.maintainer_count <= 1:
-            ann_lines = [
-                "A PROJECT SOME RANDOM",
-                "PERSON IS QUIETLY MAINTAINING",
-            ]
-        else:
-            ann_lines = [
-                f"{cblock.maintainer_count} PEOPLE QUIETLY",
-                "MAINTAINING THIS CRITICAL PIECE",
-            ]
-
-        annotation_svg = (
-            f'<line x1="{cx:.1f}" y1="{cy:.1f}" x2="{ann_x:.1f}" y2="{ann_y:.1f}" '
-            f'stroke="#333" stroke-width="1.5" marker-end="url(#arrowhead)"/>'
-        )
-        for i, line in enumerate(ann_lines):
-            annotation_svg += (
-                f'<text x="{ann_x + 10:.1f}" y="{ann_y - 10 + i * 16:.1f}" '
-                f'font-size="11px" fill="#333" '
-                f'font-family="\'xkcd Script\', \'Comic Neue\', \'Comic Sans MS\', cursive">'
-                f'{html.escape(line)}</text>'
-            )
-
-    # Build legend
-    legend_y = svg_h - 18
-    legend_items = [
-        (COLORS["normal"], "Well-maintained"),
-        (COLORS["warning"], "Getting stale / few maintainers"),
-        (COLORS["critical"], "Critical risk (old + solo maintainer)"),
-    ]
-    legend_svg = ""
-    lx = PADDING
-    for color, desc in legend_items:
-        legend_svg += (
-            f'<rect x="{lx}" y="{legend_y}" width="14" height="14" rx="2" '
-            f'fill="{color}" stroke="#666" stroke-width="1"/>'
-            f'<text x="{lx + 20}" y="{legend_y + 11}" font-size="11px" fill="#555" '
-            f'font-family="sans-serif">{html.escape(desc)}</text>'
-        )
-        lx += 20 + len(desc) * 6.5 + 30
-
-    # --- Assemble full SVG ---
-    svg_content = "\n".join([
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w:.0f}" height="{svg_h:.0f}" '
-        f'viewBox="0 0 {svg_w:.0f} {svg_h:.0f}" '
-        f'style="background: white; font-family: \'Comic Neue\', \'Comic Sans MS\', cursive;">',
-        '  <defs>',
-        '    <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">',
-        '      <polygon points="0 0, 8 3, 0 6" fill="#333"/>',
-        '    </marker>',
-        '    <!-- Hand-drawn wobble filter -->',
-        '    <filter id="sketchy" x="-2%" y="-2%" width="104%" height="104%">',
-        '      <feTurbulence type="turbulence" baseFrequency="0.03" numOctaves="3" seed="1" result="noise"/>',
-        '      <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.8" xChannelSelector="R" yChannelSelector="G"/>',
-        '    </filter>',
-        '  </defs>',
-        '  <g filter="url(#sketchy)">',
-        f'  {platform_svg}',
-        f'  {title_svg}',
-        "\n".join(f"  {r}" for r in svg_rects),
-        f'  {annotation_svg}',
-        '  </g>',
-        f'  {legend_svg}',
-        '</svg>',
-    ])
-
-    # Summary stats for the header
+    # Summary stats
     total = len(blocks)
-    critical = sum(1 for b in blocks if b.risk_level == "critical")
-    warning = sum(1 for b in blocks if b.risk_level == "warning")
-    normal = total - critical - warning
+    critical_count = sum(1 for b in blocks if b.risk_level == "critical")
+    warning_count = sum(1 for b in blocks if b.risk_level == "warning")
+    normal_count = total - critical_count - warning_count
 
     nebraska_blocks = sorted(
         [b for b in blocks if b.risk_level == "critical"],
@@ -256,12 +172,18 @@ def generate_html_tower(
         '<div style="color:#999; font-size:12px;">No critical risks found</div>'
     )
 
+    # Annotation data
+    annotation_json = json.dumps(critical_annotation) if critical_annotation else "null"
+
+    block_data_json = json.dumps(block_data_list)
+
     full_html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} — Dependency Tower</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js"></script>
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
   body {{
@@ -279,6 +201,7 @@ def generate_html_tower(
     display: flex;
     align-items: center;
     gap: 16px;
+    flex-wrap: wrap;
   }}
   header h1 {{ font-size: 20px; font-weight: 700; }}
   header .stats {{
@@ -288,12 +211,16 @@ def generate_html_tower(
   header .stats .dot {{
     width: 10px; height: 10px; border-radius: 50%; display: inline-block;
   }}
+  .hint {{
+    font-size: 12px; color: #999; margin-left: auto;
+    font-style: italic;
+  }}
   .main {{ display: flex; flex: 1; overflow: hidden; }}
   .tower-container {{
     flex: 1; overflow: auto; padding: 20px;
-    display: flex; justify-content: center;
+    display: flex; justify-content: center; align-items: flex-start;
   }}
-  .tower-container svg {{ max-width: 100%; height: auto; }}
+  .tower-container canvas {{ border-radius: 8px; }}
   .sidebar {{
     width: 320px; background: white; border-left: 2px solid #ddd;
     overflow-y: auto; flex-shrink: 0;
@@ -334,8 +261,6 @@ def generate_html_tower(
     pointer-events: none; z-index: 1000; max-width: 280px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.3); line-height: 1.5;
   }}
-  .dep-block {{ cursor: pointer; transition: filter 0.1s; }}
-  .dep-block:hover {{ filter: brightness(0.92); }}
   @media (max-width: 800px) {{ .sidebar {{ display: none; }} }}
 </style>
 </head>
@@ -344,16 +269,17 @@ def generate_html_tower(
 <header>
   <h1>XKCD #2347 &mdash; {html.escape(title)}</h1>
   <div class="stats">
-    <div class="stat"><span class="dot" style="background:#D4D4D4"></span> {normal} healthy</div>
-    <div class="stat"><span class="dot" style="background:#FFD699"></span> {warning} stale</div>
-    <div class="stat"><span class="dot" style="background:#FF9999"></span> {critical} critical</div>
+    <div class="stat"><span class="dot" style="background:#D4D4D4"></span> {normal_count} healthy</div>
+    <div class="stat"><span class="dot" style="background:#FFD699"></span> {warning_count} stale</div>
+    <div class="stat"><span class="dot" style="background:#FF9999"></span> {critical_count} critical</div>
     <div class="stat" style="color:#333; font-weight:600;">{total} total deps</div>
   </div>
+  <div class="hint">Drag blocks to interact with the tower</div>
 </header>
 
 <div class="main">
   <div class="tower-container">
-    {svg_content}
+    <canvas id="tower-canvas" width="{canvas_w}" height="{canvas_h}"></canvas>
   </div>
 
   <div class="sidebar">
@@ -382,11 +308,11 @@ def generate_html_tower(
       <div style="font-size:12px; color:#777; line-height:1.6;">
         Inspired by <a href="https://xkcd.com/2347/" target="_blank" rel="noopener noreferrer"
         style="color:#555;">XKCD #2347</a>.
-        Block area is proportional to package size.
-        Shapes vary randomly for an organic, hand-stacked look.
+        Block width reflects package size (log-scaled relative to median).
         Position in tower reflects criticality &amp; risk &mdash;
         the most fragile, critical dependencies form the foundation.
-        Hover over any block for details.
+        <strong>Drag any block</strong> to see what happens when you
+        remove a piece of the tower.
       </div>
     </div>
   </div>
@@ -398,6 +324,225 @@ def generate_html_tower(
 (function() {{
   'use strict';
 
+  var BLOCK_DATA = {block_data_json};
+  var ANNOTATION = {annotation_json};
+  var CANVAS_W = {canvas_w};
+  var CANVAS_H = {canvas_h};
+  var PLAT_X = {plat_x:.1f};
+  var PLAT_Y = {plat_y:.1f};
+  var PLAT_W = {plat_w:.1f};
+  var TITLE = {json.dumps(title)};
+
+  // --- Matter.js setup ---
+  var Engine = Matter.Engine,
+      Render = Matter.Render,
+      Runner = Matter.Runner,
+      Bodies = Matter.Bodies,
+      Body = Matter.Body,
+      Composite = Matter.Composite,
+      Mouse = Matter.Mouse,
+      MouseConstraint = Matter.MouseConstraint,
+      Events = Matter.Events,
+      Query = Matter.Query;
+
+  var canvas = document.getElementById('tower-canvas');
+  var engine = Engine.create({{ gravity: {{ x: 0, y: 1.5 }} }});
+
+  var render = Render.create({{
+    canvas: canvas,
+    engine: engine,
+    options: {{
+      width: CANVAS_W,
+      height: CANVAS_H,
+      wireframes: false,
+      background: '#ffffff',
+      pixelRatio: window.devicePixelRatio || 1,
+    }}
+  }});
+
+  // --- Ground platform ---
+  var ground = Bodies.rectangle(PLAT_X, PLAT_Y + 10, PLAT_W, 20, {{
+    isStatic: true,
+    render: {{ fillStyle: '#AAAAAA', strokeStyle: '#555555', lineWidth: 2 }},
+    chamfer: {{ radius: 3 }},
+    label: '__ground__',
+  }});
+
+  // Invisible walls
+  var wallL = Bodies.rectangle(-10, CANVAS_H / 2, 20, CANVAS_H * 2, {{
+    isStatic: true, render: {{ visible: false }}, label: '__wall__',
+  }});
+  var wallR = Bodies.rectangle(CANVAS_W + 10, CANVAS_H / 2, 20, CANVAS_H * 2, {{
+    isStatic: true, render: {{ visible: false }}, label: '__wall__',
+  }});
+
+  Composite.add(engine.world, [ground, wallL, wallR]);
+
+  // --- Create block bodies ---
+  var blockBodies = [];
+  BLOCK_DATA.forEach(function(b) {{
+    var body = Bodies.rectangle(b.x, b.y, b.width, b.height, {{
+      chamfer: {{ radius: 3 }},
+      render: {{
+        fillStyle: b.color,
+        strokeStyle: b.edge,
+        lineWidth: 1.5,
+      }},
+      friction: 0.9,
+      frictionStatic: 2.0,
+      restitution: 0.05,
+      density: 0.005,
+      label: b.id,
+      isStatic: true,  // Start frozen
+    }});
+    body._blockData = b;
+    blockBodies.push(body);
+    Composite.add(engine.world, body);
+  }});
+
+  // --- Mouse interaction ---
+  var mouse = Mouse.create(render.canvas);
+  var mouseConstraint = MouseConstraint.create(engine, {{
+    mouse: mouse,
+    constraint: {{
+      stiffness: 0.2,
+      render: {{ visible: false }},
+    }}
+  }});
+  Composite.add(engine.world, mouseConstraint);
+  render.mouse = mouse;
+
+  // Unfreeze all blocks on first drag
+  var unfrozen = false;
+  Events.on(mouseConstraint, 'startdrag', function(e) {{
+    if (!unfrozen) {{
+      unfrozen = true;
+      blockBodies.forEach(function(b) {{
+        Body.setStatic(b, false);
+      }});
+    }}
+  }});
+
+  // --- Draw labels and title on top of physics bodies ---
+  Events.on(render, 'afterRender', function() {{
+    var ctx = render.context;
+
+    // Draw title with bracket
+    var topY = 30;
+    var bracketHalf = Math.min(PLAT_W / 2, CANVAS_W / 2 - 60);
+    var cx = PLAT_X;
+
+    ctx.save();
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - bracketHalf, topY + 20);
+    ctx.lineTo(cx - bracketHalf, topY);
+    ctx.lineTo(cx + bracketHalf, topY);
+    ctx.lineTo(cx + bracketHalf, topY + 20);
+    ctx.stroke();
+
+    ctx.font = "bold 16px 'Comic Neue', 'Comic Sans MS', cursive";
+    ctx.fillStyle = '#333';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(TITLE, cx, topY - 4);
+    ctx.restore();
+
+    // Draw block labels
+    blockBodies.forEach(function(body) {{
+      if (!body._blockData) return;
+      var b = body._blockData;
+      ctx.save();
+      ctx.translate(body.position.x, body.position.y);
+      ctx.rotate(body.angle);
+      var fontSize = Math.min(10, Math.max(6, b.width / 7));
+      ctx.font = (b.risk === 'critical' ? 'bold ' : '') + fontSize + "px 'Comic Neue', 'Comic Sans MS', cursive";
+      ctx.fillStyle = '#333';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var maxChars = Math.floor(b.width / (fontSize * 0.6));
+      var label = b.label.length > maxChars ? b.label.slice(0, maxChars - 1) + '\u2026' : b.label;
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    }});
+
+    // Draw annotation arrow if present
+    if (ANNOTATION) {{
+      var annBody = null;
+      blockBodies.forEach(function(b) {{
+        if (b._blockData && b._blockData.info && b._blockData.info.name === ANNOTATION.name) {{
+          annBody = b;
+        }}
+      }});
+      if (annBody) {{
+        var ax = annBody.position.x;
+        var ay = annBody.position.y;
+        var annTextX = CANVAS_W - 200;
+        var annTextY = ay;
+
+        ctx.save();
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(annTextX - 5, annTextY);
+        ctx.stroke();
+
+        // Arrowhead
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.moveTo(ax + 8, ay - 4);
+        ctx.lineTo(ax, ay);
+        ctx.lineTo(ax + 8, ay + 4);
+        ctx.fill();
+
+        ctx.font = "11px 'Comic Neue', 'Comic Sans MS', cursive";
+        ctx.fillStyle = '#333';
+        ctx.textAlign = 'left';
+
+        var lines = [];
+        if (ANNOTATION.maintainers <= 1 && ANNOTATION.days > 365) {{
+          var yearsAgo = Math.floor(ANNOTATION.days / 365);
+          lines = ['A PROJECT SOME RANDOM PERSON', 'HAS BEEN THANKLESSLY', 'MAINTAINING SINCE ~' + (2026 - yearsAgo)];
+        }} else if (ANNOTATION.maintainers <= 1) {{
+          lines = ['A PROJECT SOME RANDOM', 'PERSON IS QUIETLY MAINTAINING'];
+        }} else {{
+          lines = [ANNOTATION.maintainers + ' PEOPLE QUIETLY', 'MAINTAINING THIS CRITICAL PIECE'];
+        }}
+        lines.forEach(function(line, i) {{
+          ctx.fillText(line, annTextX, annTextY - 10 + i * 16);
+        }});
+        ctx.restore();
+      }}
+    }}
+
+    // Legend at bottom
+    var legendY = CANVAS_H - 20;
+    var legendItems = [
+      ['#D4D4D4', 'Well-maintained'],
+      ['#FFD699', 'Getting stale / few maintainers'],
+      ['#FF9999', 'Critical risk (old + solo maintainer)'],
+    ];
+    var lx = 20;
+    ctx.save();
+    legendItems.forEach(function(item) {{
+      ctx.fillStyle = item[0];
+      ctx.strokeStyle = '#666';
+      ctx.lineWidth = 1;
+      ctx.fillRect(lx, legendY, 14, 14);
+      ctx.strokeRect(lx, legendY, 14, 14);
+      ctx.fillStyle = '#555';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item[1], lx + 20, legendY + 7);
+      lx += 20 + ctx.measureText(item[1]).width + 30;
+    }});
+    ctx.restore();
+  }});
+
+  // --- Tooltip and sidebar detail on hover ---
   var tooltip = document.getElementById('tooltip');
   var detailPanel = document.getElementById('hover-detail');
   var detailName = document.getElementById('detail-name');
@@ -425,66 +570,77 @@ def generate_html_tower(
     return bytes + ' B';
   }}
 
-  function updateDetail(info) {{
-    var yearStr = info.last_updated_year ? '~' + info.last_updated_year : 'Unknown';
-    var typeLabel = (info.direct ? 'Direct' : 'Transitive') + ' \u00b7 ' + info.ecosystem;
+  var hoveredBody = null;
 
-    detailPanel.classList.add('active');
-    detailName.style.color = '#333';
-    detailName.textContent = info.name;
+  Events.on(render, 'afterRender', function() {{
+    // Check what's under the mouse
+    var mousePos = mouse.position;
+    var bodies = Composite.allBodies(engine.world);
+    var found = Query.point(bodies, mousePos);
+    var newHovered = null;
 
-    // Clear and rebuild type line with badge
-    while (detailType.firstChild) detailType.removeChild(detailType.firstChild);
-    detailType.appendChild(document.createTextNode(typeLabel + ' '));
-    var badge = document.createElement('span');
-    badge.className = 'risk-badge risk-' + info.risk;
-    badge.textContent = info.risk.charAt(0).toUpperCase() + info.risk.slice(1);
-    detailType.appendChild(badge);
+    for (var i = 0; i < found.length; i++) {{
+      if (found[i]._blockData) {{
+        newHovered = found[i];
+        break;
+      }}
+    }}
 
-    mUpdated.textContent = yearStr;
-    mMaintainers.textContent = info.maintainers;
-    mDownloads.textContent = formatDownloads(info.weekly_downloads);
-    mSize.textContent = formatSize(info.size_bytes);
-    mStaleness.textContent = info.staleness + '%';
-    mFragility.textContent = info.fragility + '%';
-    mCriticality.textContent = info.criticality + '%';
-    mDays.textContent = info.days_since_update || '\u2014';
-  }}
+    if (newHovered !== hoveredBody) {{
+      // Restore old
+      if (hoveredBody && hoveredBody._blockData) {{
+        hoveredBody.render.fillStyle = hoveredBody._blockData.color;
+      }}
+      hoveredBody = newHovered;
+      if (hoveredBody && hoveredBody._blockData) {{
+        hoveredBody.render.fillStyle = hoveredBody._blockData.hover;
+        var info = hoveredBody._blockData.info;
+        var yearStr = info.last_updated_year ? '~' + info.last_updated_year : 'Unknown';
+        var typeLabel = (info.direct ? 'Direct' : 'Transitive') + ' \u00b7 ' + info.ecosystem;
 
-  function updateTooltip(info) {{
-    var yearStr = info.last_updated_year ? '~' + info.last_updated_year : 'Unknown';
-    tooltip.textContent = '';
+        detailPanel.classList.add('active');
+        detailName.style.color = '#333';
+        detailName.textContent = info.name;
 
-    var b = document.createElement('strong');
-    b.textContent = info.name;
-    tooltip.appendChild(b);
-    tooltip.appendChild(document.createElement('br'));
-    tooltip.appendChild(document.createTextNode('Last updated: ' + yearStr));
-    tooltip.appendChild(document.createElement('br'));
-    tooltip.appendChild(document.createTextNode('Maintainers: ' + info.maintainers));
+        while (detailType.firstChild) detailType.removeChild(detailType.firstChild);
+        detailType.appendChild(document.createTextNode(typeLabel + ' '));
+        var badge = document.createElement('span');
+        badge.className = 'risk-badge risk-' + info.risk;
+        badge.textContent = info.risk.charAt(0).toUpperCase() + info.risk.slice(1);
+        detailType.appendChild(badge);
 
-    tooltip.style.display = 'block';
-  }}
+        mUpdated.textContent = yearStr;
+        mMaintainers.textContent = info.maintainers;
+        mDownloads.textContent = formatDownloads(info.weekly_downloads);
+        mSize.textContent = formatSize(info.size_bytes);
+        mStaleness.textContent = info.staleness + '%';
+        mFragility.textContent = info.fragility + '%';
+        mCriticality.textContent = info.criticality + '%';
+        mDays.textContent = info.days_since_update || '\u2014';
+      }}
+    }}
 
-  document.querySelectorAll('.dep-block').forEach(function(el) {{
-    var info = JSON.parse(el.getAttribute('data-info'));
-
-    el.addEventListener('mouseenter', function() {{
-      el.setAttribute('fill', el.getAttribute('data-hover'));
-      updateDetail(info);
-      updateTooltip(info);
-    }});
-
-    el.addEventListener('mousemove', function(e) {{
-      tooltip.style.left = (e.clientX + 14) + 'px';
-      tooltip.style.top = (e.clientY - 10) + 'px';
-    }});
-
-    el.addEventListener('mouseleave', function() {{
-      el.setAttribute('fill', el.getAttribute('data-fill'));
+    if (hoveredBody && hoveredBody._blockData) {{
+      var info = hoveredBody._blockData.info;
+      var rect = canvas.getBoundingClientRect();
+      var mx = mousePos.x * (rect.width / CANVAS_W) + rect.left;
+      var my = mousePos.y * (rect.height / CANVAS_H) + rect.top;
+      tooltip.innerHTML = '<strong>' + info.name + '</strong><br>' +
+        'Maintainers: ' + info.maintainers + '<br>' +
+        'Last updated: ' + (info.last_updated_year ? '~' + info.last_updated_year : 'Unknown');
+      tooltip.style.display = 'block';
+      tooltip.style.left = (mx + 14) + 'px';
+      tooltip.style.top = (my - 10) + 'px';
+    }} else {{
       tooltip.style.display = 'none';
-    }});
+    }}
   }});
+
+  // --- Start ---
+  Render.run(render);
+  var runner = Runner.create();
+  Runner.run(runner, engine);
+
 }})();
 </script>
 

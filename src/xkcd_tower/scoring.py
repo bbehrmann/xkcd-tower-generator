@@ -5,9 +5,10 @@ from dataclasses import dataclass
 from .registry import PackageMetadata
 
 
-# Uniform block size — all blocks are the same dimensions.
-# Package size info is conveyed through the hover tooltip.
-BLOCK_WIDTH = 1.0
+# Block dimension bounds — width varies with package size, height is fixed.
+MIN_BLOCK_WIDTH = 0.4
+MAX_BLOCK_WIDTH = 2.5
+DEFAULT_BLOCK_WIDTH = 1.0
 BLOCK_HEIGHT = 0.5
 
 
@@ -32,7 +33,7 @@ class BlockInfo:
     criticality_score: float = 0.0
 
     # Tower properties
-    block_width: float = BLOCK_WIDTH
+    block_width: float = DEFAULT_BLOCK_WIDTH
     block_height: float = BLOCK_HEIGHT
     tower_layer: int = 0       # 0 = bottom (most critical)
     tower_column: int = 0      # horizontal position within layer
@@ -168,17 +169,60 @@ def build_reverse_dep_map(
     return reverse
 
 
-def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
-    """Assign tower positions as a structurally-sound pyramid.
+def compute_proportional_widths(blocks: list[BlockInfo]) -> None:
+    """Set each block's width proportional to its package size (log-scaled, median-normalized)."""
+    import statistics
 
-    Every layer is at most as wide as the layer below it.
-    Layer 0 (bottom) is widest — holds the most critical/fragile packages.
-    Each layer above has one fewer block, narrowing to a peak.
+    sizes = [b.size_bytes for b in blocks if b.size_bytes > 0]
+    if not sizes:
+        return
+
+    log_sizes = [math.log1p(s) for s in sizes]
+    median_log = statistics.median(log_sizes)
+    if median_log <= 0:
+        return
+
+    for b in blocks:
+        if b.size_bytes > 0:
+            ratio = math.log1p(b.size_bytes) / median_log
+            b.block_width = max(MIN_BLOCK_WIDTH, min(MAX_BLOCK_WIDTH, ratio * DEFAULT_BLOCK_WIDTH))
+        else:
+            b.block_width = DEFAULT_BLOCK_WIDTH
+
+
+def _center_weighted_sort(layer_blocks: list[BlockInfo]) -> list[BlockInfo]:
+    """Sort blocks so wider ones are in the center for visual stability."""
+    by_width = sorted(layer_blocks, key=lambda b: b.block_width, reverse=True)
+    n = len(by_width)
+    result = [None] * n
+    mid = n // 2
+    left = mid
+    right = mid + 1
+    for i, b in enumerate(by_width):
+        if i % 2 == 0:
+            result[left] = b
+            left -= 1
+        else:
+            if right < n:
+                result[right] = b
+                right += 1
+            else:
+                result[left] = b
+                left -= 1
+    return [b for b in result if b is not None]
+
+
+def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
+    """Assign tower positions as a structurally-sound pyramid with variable-width blocks.
+
+    Uses greedy bin-packing: the bottom layer is widest, each layer above is
+    no wider than the layer below. Wider blocks are placed toward the center
+    of each layer for visual balance.
     """
     if not blocks:
         return blocks
 
-    # Sort: most critical/fragile/stale first → they go to the bottom (widest layer)
+    # Score blocks — most critical/fragile/stale go to the bottom (widest layer)
     for b in blocks:
         b._foundation_score = (
             b.criticality_score * 0.3
@@ -187,33 +231,53 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
         )
     sorted_blocks = sorted(blocks, key=lambda b: b._foundation_score, reverse=True)
 
-    # Build a pyramid: figure out how many blocks per layer.
-    # Start with the widest layer at the bottom and decrease by 1 each layer.
-    # Solve for base_width: sum(base, base-1, ..., 1) >= total
-    # base*(base+1)/2 >= total → base = ceil((-1 + sqrt(1 + 8*total)) / 2)
+    total_width = sum(b.block_width for b in sorted_blocks)
     total = len(sorted_blocks)
-    base_width = math.ceil((-1 + math.sqrt(1 + 8 * total)) / 2)
 
-    # Assign blocks to layers, widest at bottom
-    layer_sizes = []
-    remaining = total
-    current_width = base_width
-    while remaining > 0:
-        count = min(current_width, remaining)
-        layer_sizes.append(count)
-        remaining -= count
-        current_width -= 1
-        current_width = max(1, current_width)
+    # Estimate number of layers from block count (triangular number)
+    est_layers = math.ceil((-1 + math.sqrt(1 + 8 * total)) / 2)
+    # Base layer budget: widest layer gets proportionally more width
+    base_budget = total_width * 2 / (est_layers + 1)
+    # Ensure base budget can fit at least the widest block
+    base_budget = max(base_budget, max(b.block_width for b in sorted_blocks))
 
-    # Assign blocks in sorted order to layers (bottom-up = layer 0, 1, 2...)
-    idx = 0
-    for layer_idx, count in enumerate(layer_sizes):
-        for col in range(count):
-            sorted_blocks[idx].tower_layer = layer_idx
-            sorted_blocks[idx].tower_column = col
-            idx += 1
+    # Greedy layer-filling
+    layers: list[list[BlockInfo]] = []
+    max_row_width = base_budget
+    current_layer: list[BlockInfo] = []
+    current_width = 0.0
 
-    # Clean up
+    for b in sorted_blocks:
+        if current_layer and current_width + b.block_width > max_row_width:
+            # Finish this layer, start next
+            layers.append(current_layer)
+            max_row_width = current_width  # next layer is at most as wide
+            current_layer = []
+            current_width = 0.0
+        current_layer.append(b)
+        current_width += b.block_width
+
+    if current_layer:
+        layers.append(current_layer)
+
+    # Ensure pyramid property: each layer no wider than the one below
+    for i in range(1, len(layers)):
+        below_width = sum(b.block_width for b in layers[i - 1])
+        above_width = sum(b.block_width for b in layers[i])
+        if above_width > below_width:
+            # Move excess blocks down to the previous layer
+            while sum(b.block_width for b in layers[i]) > below_width and len(layers[i]) > 1:
+                overflow = layers[i].pop()
+                layers[i - 1].append(overflow)
+
+    # Assign positions — center-weight each layer for balance
+    for layer_idx, layer_blocks in enumerate(layers):
+        centered = _center_weighted_sort(layer_blocks)
+        for col, b in enumerate(centered):
+            b.tower_layer = layer_idx
+            b.tower_column = col
+
+    # Clean up temp attribute
     for b in sorted_blocks:
         if hasattr(b, "_foundation_score"):
             del b._foundation_score
@@ -236,5 +300,6 @@ def score_all(
         block = score_package(meta, dep.is_direct, metadata, reverse_deps)
         blocks.append(block)
 
+    compute_proportional_widths(blocks)
     blocks = assign_tower_positions(blocks)
     return blocks

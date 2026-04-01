@@ -44,7 +44,7 @@ xkcd-tower . --title "My App" --dpi 300
 | Flag | Format | Description |
 |------|--------|-------------|
 | *(default)* | PNG | Matplotlib image with XKCD hand-drawn style |
-| `--html` | HTML | Standalone interactive page with SVG tower, sidebar details, and hover tooltips |
+| `--html` | HTML | Interactive page with Matter.js physics, draggable blocks, sidebar details, and hover tooltips |
 | `--text-only` | Text | Terminal report with risk breakdown per layer |
 | `--text` | Text + PNG | Print the text report and also save the image |
 
@@ -56,8 +56,14 @@ xkcd-tower . --title "My App" --dpi 300
    - **Staleness** — how long since the last release
    - **Fragility** — how few maintainers the package has
    - **Criticality** — how many other dependencies rely on it
-4. **Layout** — Arranges blocks into a pyramid where the most critical/fragile packages sit at the foundation
-5. **Render** — Outputs the tower as PNG, interactive HTML, or text
+4. **Layout** — Arranges variable-width blocks into a balanced pyramid (wider blocks centered, each layer no wider than the one below)
+5. **Render** — Outputs the tower as PNG, interactive HTML (with physics!), or text
+
+Block widths are proportional to package size using a log scale normalized against the median. Larger packages get wider blocks.
+
+## Interactive Physics (HTML output)
+
+The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. The tower starts frozen in its balanced pyramid state. Click and drag any block to interact — the remaining blocks will react with realistic gravity, friction, and collisions. Pull out a foundation block to see the tower collapse.
 
 ## Risk Levels
 
