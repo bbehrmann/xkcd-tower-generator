@@ -4,19 +4,9 @@ import html
 import json
 import math
 import random
+from datetime import datetime, timezone
 from .scoring import BlockInfo
-
-COLORS = {
-    "normal": "#D4D4D4",
-    "warning": "#FFD699",
-    "critical": "#FF9999",
-}
-
-EDGE_COLORS = {
-    "normal": "#888888",
-    "warning": "#CC8800",
-    "critical": "#CC3333",
-}
+from .colors import COLORS, EDGE_COLORS
 
 HOVER_COLORS = {
     "normal": "#BEBEBE",
@@ -43,7 +33,8 @@ def _block_tooltip_data(block: BlockInfo) -> dict:
         "criticality": round(block.criticality_score * 100),
     }
     if block.days_since_update:
-        data["last_updated_year"] = 2026 - (block.days_since_update // 365)
+        current_year = datetime.now(timezone.utc).year
+        data["last_updated_year"] = current_year - (block.days_since_update // 365)
     return data
 
 
@@ -167,10 +158,12 @@ def generate_html_tower(
         reverse=True,
     )[:10]
 
+    current_year = datetime.now(timezone.utc).year
+
     nebraska_html_parts = []
     for b in nebraska_blocks:
         years_ago = b.days_since_update // 365
-        year_label = f"~{2026 - years_ago}" if years_ago else "recently"
+        year_label = f"~{current_year - years_ago}" if years_ago else "recently"
         nebraska_html_parts.append(
             f'<div class="nebraska-item">'
             f'<strong>{html.escape(b.name)}</strong> &mdash; '
@@ -182,10 +175,13 @@ def generate_html_tower(
         '<div style="color:#999; font-size:12px;">No critical risks found</div>'
     )
 
-    # Annotation data
-    annotation_json = json.dumps(annotation_target) if annotation_target else "null"
+    # Annotation data — escape '</' to prevent </script> injection
+    def _safe_json(obj):
+        return json.dumps(obj).replace("</", "<\\/")
 
-    block_data_json = json.dumps(block_data_list)
+    annotation_json = _safe_json(annotation_target) if annotation_target else "null"
+    block_data_json = _safe_json(block_data_list)
+    title_json = _safe_json(title)
 
     full_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -193,7 +189,7 @@ def generate_html_tower(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)} — Dependency Tower</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js" integrity="sha512-6+7rTBmR6pRFe9fa0vCFjFaHZj/XYa7774bEBzRtxgdpIJOS++R3cKd6Prg/eJmxtsJotd8KAg4g57uuVQsZKA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <style>
   * {{ margin: 0; padding: 0; box-sizing: border-box; }}
   body {{
@@ -341,7 +337,8 @@ def generate_html_tower(
   var PLAT_X = {plat_x:.1f};
   var PLAT_Y = {plat_y:.1f};
   var PLAT_W = {plat_w:.1f};
-  var TITLE = {json.dumps(title)};
+  var TITLE = {title_json};
+  var CURRENT_YEAR = {current_year};
 
   // --- Matter.js setup ---
   var Engine = Matter.Engine,
@@ -442,7 +439,37 @@ def generate_html_tower(
     }}
   }});
 
-  // --- Draw labels and title on top of physics bodies ---
+  // --- Sidebar and tooltip DOM references ---
+  var tooltip = document.getElementById('tooltip');
+  var detailPanel = document.getElementById('hover-detail');
+  var detailName = document.getElementById('detail-name');
+  var detailType = document.getElementById('detail-type');
+  var mUpdated = document.getElementById('m-updated');
+  var mMaintainers = document.getElementById('m-maintainers');
+  var mDownloads = document.getElementById('m-downloads');
+  var mSize = document.getElementById('m-size');
+  var mStaleness = document.getElementById('m-staleness');
+  var mFragility = document.getElementById('m-fragility');
+  var mCriticality = document.getElementById('m-criticality');
+  var mDays = document.getElementById('m-days');
+
+  function formatDownloads(n) {{
+    if (!n) return '\u2014';
+    if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return (n/1e3).toFixed(0) + 'K';
+    return n.toString();
+  }}
+
+  function formatSize(bytes) {{
+    if (!bytes) return '\u2014';
+    if (bytes >= 1e6) return (bytes/1e6).toFixed(1) + ' MB';
+    if (bytes >= 1e3) return (bytes/1e3).toFixed(0) + ' KB';
+    return bytes + ' B';
+  }}
+
+  var hoveredBody = null;
+
+  // --- Draw labels, title, and handle hover on top of physics bodies ---
   Events.on(render, 'afterRender', function() {{
     var ctx = render.context;
 
@@ -527,7 +554,7 @@ def generate_html_tower(
         var lines = [];
         if (ANNOTATION.maintainers <= 1 && ANNOTATION.days > 365) {{
           var yearsAgo = Math.floor(ANNOTATION.days / 365);
-          lines = ['A PROJECT SOME RANDOM PERSON', 'HAS BEEN THANKLESSLY', 'MAINTAINING SINCE ~' + (2026 - yearsAgo)];
+          lines = ['A PROJECT SOME RANDOM PERSON', 'HAS BEEN THANKLESSLY', 'MAINTAINING SINCE ~' + (CURRENT_YEAR - yearsAgo)];
         }} else if (ANNOTATION.maintainers <= 1) {{
           lines = ['A PROJECT SOME RANDOM', 'PERSON IS QUIETLY MAINTAINING'];
         }} else {{
@@ -563,40 +590,8 @@ def generate_html_tower(
       lx += 20 + ctx.measureText(item[1]).width + 30;
     }});
     ctx.restore();
-  }});
 
-  // --- Tooltip and sidebar detail on hover ---
-  var tooltip = document.getElementById('tooltip');
-  var detailPanel = document.getElementById('hover-detail');
-  var detailName = document.getElementById('detail-name');
-  var detailType = document.getElementById('detail-type');
-  var mUpdated = document.getElementById('m-updated');
-  var mMaintainers = document.getElementById('m-maintainers');
-  var mDownloads = document.getElementById('m-downloads');
-  var mSize = document.getElementById('m-size');
-  var mStaleness = document.getElementById('m-staleness');
-  var mFragility = document.getElementById('m-fragility');
-  var mCriticality = document.getElementById('m-criticality');
-  var mDays = document.getElementById('m-days');
-
-  function formatDownloads(n) {{
-    if (!n) return '\u2014';
-    if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
-    if (n >= 1e3) return (n/1e3).toFixed(0) + 'K';
-    return n.toString();
-  }}
-
-  function formatSize(bytes) {{
-    if (!bytes) return '\u2014';
-    if (bytes >= 1e6) return (bytes/1e6).toFixed(1) + ' MB';
-    if (bytes >= 1e3) return (bytes/1e3).toFixed(0) + ' KB';
-    return bytes + ' B';
-  }}
-
-  var hoveredBody = null;
-
-  Events.on(render, 'afterRender', function() {{
-    // Check what's under the mouse
+    // --- Hover detection (runs each frame inside the single afterRender) ---
     var mousePos = mouse.position;
     var bodies = Composite.allBodies(engine.world);
     var found = Query.point(bodies, mousePos);
@@ -610,7 +605,6 @@ def generate_html_tower(
     }}
 
     if (newHovered !== hoveredBody) {{
-      // Restore old
       if (hoveredBody && hoveredBody._blockData) {{
         hoveredBody.render.fillStyle = hoveredBody._blockData.color;
       }}
@@ -648,9 +642,14 @@ def generate_html_tower(
       var rect = canvas.getBoundingClientRect();
       var mx = mousePos.x * (rect.width / CANVAS_W) + rect.left;
       var my = mousePos.y * (rect.height / CANVAS_H) + rect.top;
-      tooltip.innerHTML = '<strong>' + info.name + '</strong><br>' +
-        'Maintainers: ' + info.maintainers + '<br>' +
-        'Last updated: ' + (info.last_updated_year ? '~' + info.last_updated_year : 'Unknown');
+      tooltip.textContent = '';
+      var strong = document.createElement('strong');
+      strong.textContent = info.name;
+      tooltip.appendChild(strong);
+      tooltip.appendChild(document.createElement('br'));
+      tooltip.appendChild(document.createTextNode('Maintainers: ' + info.maintainers));
+      tooltip.appendChild(document.createElement('br'));
+      tooltip.appendChild(document.createTextNode('Last updated: ' + (info.last_updated_year ? '~' + info.last_updated_year : 'Unknown')));
       tooltip.style.display = 'block';
       tooltip.style.left = (mx + 14) + 'px';
       tooltip.style.top = (my - 10) + 'px';

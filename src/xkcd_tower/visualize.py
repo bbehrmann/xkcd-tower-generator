@@ -1,7 +1,7 @@
 """Generate XKCD-style dependency tower visualizations."""
 
 import random
-import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 import matplotlib
@@ -11,20 +11,7 @@ import matplotlib.patches as mpatches
 from matplotlib.patches import FancyBboxPatch
 
 from .scoring import BlockInfo
-
-
-# Color schemes for risk levels
-COLORS = {
-    "normal": "#D4D4D4",
-    "warning": "#FFD699",
-    "critical": "#FF9999",
-}
-
-EDGE_COLORS = {
-    "normal": "#888888",
-    "warning": "#CC8800",
-    "critical": "#CC3333",
-}
+from .colors import COLORS, EDGE_COLORS
 
 
 def generate_tower_image(
@@ -187,8 +174,9 @@ def generate_tower_image(
                 annotation_lines.append("RANDOM PERSON")
                 if cblock.days_since_update > 1825:
                     years = int(cblock.days_since_update / 365)
+                    current_year = datetime.now(timezone.utc).year
                     annotation_lines.append("HAS BEEN THANKLESSLY")
-                    annotation_lines.append(f"MAINTAINING SINCE ~{2026 - years}")
+                    annotation_lines.append(f"MAINTAINING SINCE ~{current_year - years}")
                 elif cblock.days_since_update > 365:
                     annotation_lines.append("HAS BEEN THANKLESSLY")
                     annotation_lines.append("MAINTAINING")

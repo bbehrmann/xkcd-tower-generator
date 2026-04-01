@@ -13,7 +13,6 @@ class DependencyInfo:
     version_spec: str = ""
     is_direct: bool = True
     ecosystem: str = ""  # "python" or "node"
-    depth: int = 0  # 0 = direct, 1+ = transitive
 
 
 @dataclass
@@ -22,7 +21,6 @@ class ProjectDeps:
     ecosystem: str
     direct: list[DependencyInfo] = field(default_factory=list)
     transitive: list[DependencyInfo] = field(default_factory=list)
-    dep_graph: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def all_deps(self) -> list[DependencyInfo]:
@@ -166,22 +164,19 @@ def parse_package_lock_json(path: Path) -> list[DependencyInfo]:
 
     # lockfile v1 uses "dependencies"
     if not deps:
-        lock_deps = data.get("dependencies", {})
-        for name, info in lock_deps.items():
-            deps.append(DependencyInfo(
-                name=name,
-                version_spec=info.get("version", ""),
-                is_direct=False,
-                ecosystem="node",
-            ))
-            # Nested deps
-            for sub_name, sub_info in info.get("dependencies", {}).items():
+        def _collect_v1_deps(dep_dict: dict) -> None:
+            for name, info in dep_dict.items():
                 deps.append(DependencyInfo(
-                    name=sub_name,
-                    version_spec=sub_info.get("version", ""),
+                    name=name,
+                    version_spec=info.get("version", ""),
                     is_direct=False,
                     ecosystem="node",
                 ))
+                nested = info.get("dependencies")
+                if nested:
+                    _collect_v1_deps(nested)
+
+        _collect_v1_deps(data.get("dependencies", {}))
     return deps
 
 

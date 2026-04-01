@@ -29,8 +29,6 @@ class BlockInfo:
     # Computed scores (0.0 - 1.0)
     staleness_score: float = 0.0
     fragility_score: float = 0.0
-    size_score: float = 0.0
-    popularity_score: float = 0.0
     criticality_score: float = 0.0
 
     # Tower properties
@@ -82,8 +80,8 @@ def score_fragility(maintainer_count: int) -> float:
 def score_package(
     meta: PackageMetadata,
     is_direct: bool,
-    all_meta: dict[str, PackageMetadata],
     reverse_deps: dict[str, set[str]],
+    total_deps: int,
 ) -> BlockInfo:
     block = BlockInfo(
         name=meta.name,
@@ -98,27 +96,8 @@ def score_package(
     block.staleness_score = score_staleness(meta.days_since_update)
     block.fragility_score = score_fragility(meta.maintainer_count)
 
-    # Size score (log-normalized)
-    all_sizes = [m.size_bytes for m in all_meta.values() if m.size_bytes > 0]
-    if all_sizes and meta.size_bytes > 0:
-        log_sizes = [math.log1p(s) for s in all_sizes]
-        min_log, max_log = min(log_sizes), max(log_sizes)
-        if max_log > min_log:
-            block.size_score = (math.log1p(meta.size_bytes) - min_log) / (max_log - min_log)
-        else:
-            block.size_score = 0.5
-    else:
-        block.size_score = 0.05
-
-    # Popularity
-    all_downloads = [m.weekly_downloads for m in all_meta.values() if m.weekly_downloads > 0]
-    if all_downloads and meta.weekly_downloads > 0:
-        max_dl = max(all_downloads)
-        block.popularity_score = meta.weekly_downloads / max_dl if max_dl else 0.0
-
     # Criticality
     rev_count = len(reverse_deps.get(meta.name, set()))
-    total_deps = len(all_meta)
     if total_deps > 0:
         block.criticality_score = rev_count / total_deps
     if is_direct:
@@ -161,12 +140,18 @@ def build_reverse_dep_map(
     all_meta: dict[str, PackageMetadata],
     direct_names: set[str],
 ) -> dict[str, set[str]]:
+    """Build a reverse dependency map.
+
+    Direct deps are depended on by the project. Transitive deps are
+    conservatively treated as depended on by one direct dep (not all of
+    them), giving a more realistic criticality distribution.
+    """
     reverse: dict[str, set[str]] = {}
-    for name in all_meta:
-        if name not in direct_names:
-            reverse.setdefault(name, set()).update(direct_names)
     for name in direct_names:
         reverse.setdefault(name, set()).add("__project__")
+    for name in all_meta:
+        if name not in direct_names:
+            reverse.setdefault(name, set()).add("__indirect__")
     return reverse
 
 
@@ -228,13 +213,13 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
         return blocks
 
     # Score blocks — most critical/fragile/stale go to the bottom
-    for b in blocks:
-        b._foundation_score = (
+    def _foundation_score(b: BlockInfo) -> float:
+        return (
             b.criticality_score * 0.3
             + b.fragility_score * 0.4
             + b.staleness_score * 0.3
         )
-    sorted_blocks = sorted(blocks, key=lambda b: b._foundation_score, reverse=True)
+    sorted_blocks = sorted(blocks, key=_foundation_score, reverse=True)
 
     total_width = sum(b.block_width for b in sorted_blocks)
     total = len(sorted_blocks)
@@ -307,11 +292,6 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
             b.tower_layer = layer_idx
             b.tower_column = col
 
-    # Clean up temp attribute
-    for b in sorted_blocks:
-        if hasattr(b, "_foundation_score"):
-            del b._foundation_score
-
     return sorted_blocks
 
 
@@ -322,12 +302,13 @@ def score_all(
     direct_names = {d.name for d in project_deps.direct}
     reverse_deps = build_reverse_dep_map(metadata, direct_names)
 
+    total_deps = len(metadata)
     blocks = []
     for dep in project_deps.all_deps:
         meta = metadata.get(dep.name)
         if not meta:
             continue
-        block = score_package(meta, dep.is_direct, metadata, reverse_deps)
+        block = score_package(meta, dep.is_direct, reverse_deps, total_deps)
         blocks.append(block)
 
     compute_proportional_widths(blocks)

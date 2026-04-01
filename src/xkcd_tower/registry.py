@@ -1,7 +1,6 @@
 """Fetch package metadata from PyPI and npm registries."""
 
 import time
-import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -19,16 +18,12 @@ class PackageMetadata:
     maintainer_count: int = 0
     size_bytes: int = 0  # distribution/tarball size
     weekly_downloads: int = 0
-    homepage: str = ""
     summary: str = ""
-    license: str = ""
-    # Reverse dependency count (how many packages depend on this)
-    dependents_count: int = 0
 
 
-def _safe_get(url: str, timeout: int = 10) -> requests.Response | None:
+def _safe_get(url: str, timeout: int = 10, headers: dict | None = None) -> requests.Response | None:
     try:
-        resp = requests.get(url, timeout=timeout)
+        resp = requests.get(url, timeout=timeout, headers=headers or {})
         if resp.status_code == 200:
             return resp
     except requests.RequestException:
@@ -53,8 +48,6 @@ def fetch_pypi_metadata(name: str) -> PackageMetadata:
 
     meta.latest_version = info.get("version", "")
     meta.summary = info.get("summary", "")
-    meta.homepage = info.get("home_page", "") or info.get("project_url", "")
-    meta.license = info.get("license", "") or ""
 
     # Maintainer count: author + maintainer (rough proxy)
     maintainers = set()
@@ -79,7 +72,6 @@ def fetch_pypi_metadata(name: str) -> PackageMetadata:
 
     if latest_files:
         upload_times = []
-        total_size = 0
         for f in latest_files:
             if f.get("upload_time_iso_8601"):
                 try:
@@ -87,7 +79,6 @@ def fetch_pypi_metadata(name: str) -> PackageMetadata:
                     upload_times.append(t)
                 except (ValueError, TypeError):
                     pass
-            total_size += f.get("size", 0)
 
         if upload_times:
             meta.last_updated = max(upload_times)
@@ -111,7 +102,7 @@ def fetch_npm_metadata(name: str) -> PackageMetadata:
     """Fetch metadata from npm registry."""
     meta = PackageMetadata(name=name, ecosystem="node")
 
-    # Use abbreviated metadata for speed
+    # Full metadata needed for maintainers, time, and dist info
     resp = _safe_get(f"https://registry.npmjs.org/{name}")
     if not resp:
         return meta
@@ -126,10 +117,6 @@ def fetch_npm_metadata(name: str) -> PackageMetadata:
     latest_info = versions.get(meta.latest_version, {})
 
     meta.summary = latest_info.get("description", "") or data.get("description", "")
-    meta.homepage = latest_info.get("homepage", "") or data.get("homepage", "")
-    meta.license = latest_info.get("license", "") or ""
-    if isinstance(meta.license, dict):
-        meta.license = meta.license.get("type", "")
 
     # Maintainers
     maintainers = data.get("maintainers", [])

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "xkcd-tower-generator"
 version = "0.1.0"
 description = "Generate XKCD #2347-style dependency tower diagrams for any project"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "requests>=2.28",
     "matplotlib>=3.6",
