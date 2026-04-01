@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EXPRESS — Dependency Tower</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.20.0/matter.min.js" integrity="sha512-6+7rTBmR6pRFe9fa0vCFjFaHZj/XYa7774bEBzRtxgdpIJOS++R3cKd6Prg/eJmxtsJotd8KAg4g57uuVQsZKA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: #f5f5f0;
+    color: #333;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+  header {
+    background: white;
+    border-bottom: 2px solid #ddd;
+    padding: 16px 24px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  header h1 { font-size: 20px; font-weight: 700; }
+  header .stats {
+    display: flex; gap: 18px; font-size: 13px; color: #666;
+  }
+  header .stats .stat { display: flex; align-items: center; gap: 5px; }
+  header .stats .dot {
+    width: 10px; height: 10px; border-radius: 50%; display: inline-block;
+  }
+  .hint {
+    font-size: 12px; color: #999; margin-left: auto;
+    font-style: italic;
+  }
+  .main { display: flex; flex: 1; overflow: hidden; }
+  .tower-container {
+    flex: 1; overflow: auto; padding: 20px;
+    display: flex; justify-content: center; align-items: flex-start;
+  }
+  .tower-container canvas { border-radius: 8px; }
+  .sidebar {
+    width: 320px; background: white; border-left: 2px solid #ddd;
+    overflow-y: auto; flex-shrink: 0;
+  }
+  .sidebar-section {
+    padding: 16px; border-bottom: 1px solid #eee;
+  }
+  .sidebar-section h3 {
+    font-size: 13px; text-transform: uppercase;
+    letter-spacing: 0.5px; color: #888; margin-bottom: 10px;
+  }
+  #hover-detail {
+    padding: 16px; border-bottom: 2px solid #eee;
+    min-height: 160px; transition: background 0.15s;
+  }
+  #hover-detail.active { background: #fafaf5; }
+  .pkg-name { font-size: 18px; font-weight: 700; margin-bottom: 4px; word-break: break-all; }
+  .pkg-type { font-size: 11px; color: #999; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric { background: #f5f5f0; border-radius: 6px; padding: 8px 10px; }
+  .metric .label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.3px; color: #999; }
+  .metric .value { font-size: 16px; font-weight: 700; margin-top: 2px; }
+  .risk-badge {
+    display: inline-block; padding: 2px 8px; border-radius: 10px;
+    font-size: 11px; font-weight: 600; text-transform: uppercase;
+  }
+  .risk-normal { background: #D4D4D4; color: #555; }
+  .risk-warning { background: #FFD699; color: #8B6914; }
+  .risk-critical { background: #FF9999; color: #993333; }
+  .nebraska-item {
+    padding: 6px 0; font-size: 12px; border-bottom: 1px solid #f0f0f0;
+  }
+  .nebraska-item:last-child { border-bottom: none; }
+  #tooltip {
+    display: none; position: fixed;
+    background: rgba(30,30,30,0.92); color: white;
+    padding: 10px 14px; border-radius: 8px; font-size: 12px;
+    pointer-events: none; z-index: 1000; max-width: 280px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3); line-height: 1.5;
+  }
+  @media (max-width: 800px) { .sidebar { display: none; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>XKCD #2347 &mdash; EXPRESS</h1>
+  <div class="stats">
+    <div class="stat"><span class="dot" style="background:#D4D4D4"></span> 14 healthy</div>
+    <div class="stat"><span class="dot" style="background:#FFD699"></span> 21 stale</div>
+    <div class="stat"><span class="dot" style="background:#FF9999"></span> 9 critical</div>
+    <div class="stat" style="color:#333; font-weight:600;">44 total deps</div>
+  </div>
+  <div class="hint">Drag blocks to interact with the tower</div>
+</header>
+
+<div class="main">
+  <div class="tower-container">
+    <canvas id="tower-canvas" width="777" height="512"></canvas>
+  </div>
+
+  <div class="sidebar">
+    <div id="hover-detail">
+      <div class="pkg-name" id="detail-name" style="color:#aaa;">Hover over a block</div>
+      <div class="pkg-type" id="detail-type">to see package details</div>
+      <div class="metrics" id="detail-metrics">
+        <div class="metric"><div class="label">Last Updated</div><div class="value" id="m-updated">&mdash;</div></div>
+        <div class="metric"><div class="label">Maintainers</div><div class="value" id="m-maintainers">&mdash;</div></div>
+        <div class="metric"><div class="label">Downloads/wk</div><div class="value" id="m-downloads">&mdash;</div></div>
+        <div class="metric"><div class="label">Package Size</div><div class="value" id="m-size">&mdash;</div></div>
+        <div class="metric"><div class="label">Staleness</div><div class="value" id="m-staleness">&mdash;</div></div>
+        <div class="metric"><div class="label">Fragility</div><div class="value" id="m-fragility">&mdash;</div></div>
+        <div class="metric"><div class="label">Criticality</div><div class="value" id="m-criticality">&mdash;</div></div>
+        <div class="metric"><div class="label">Days Stale</div><div class="value" id="m-days">&mdash;</div></div>
+      </div>
+    </div>
+
+    <div class="sidebar-section">
+      <h3>Nebraska Alert &mdash; Top Risks</h3>
+      <div class="nebraska-item"><strong>escape-html</strong> &mdash; 1 maintainer, last updated ~2016</div>
+<div class="nebraska-item"><strong>after</strong> &mdash; 2 maintainers, last updated ~2017</div>
+<div class="nebraska-item"><strong>once</strong> &mdash; 1 maintainer, last updated ~2017</div>
+<div class="nebraska-item"><strong>pbkdf2-password</strong> &mdash; 1 maintainer, last updated ~2017</div>
+<div class="nebraska-item"><strong>depd</strong> &mdash; 1 maintainer, last updated ~2019</div>
+<div class="nebraska-item"><strong>proxy-addr</strong> &mdash; 2 maintainers, last updated ~2022</div>
+<div class="nebraska-item"><strong>hbs</strong> &mdash; 2 maintainers, last updated ~2022</div>
+<div class="nebraska-item"><strong>on-finished</strong> &mdash; 2 maintainers, last updated ~2022</div>
+<div class="nebraska-item"><strong>merge-descriptors</strong> &mdash; 1 maintainer, last updated ~2024</div>
+    </div>
+
+    <div class="sidebar-section">
+      <h3>About</h3>
+      <div style="font-size:12px; color:#777; line-height:1.6;">
+        Inspired by <a href="https://xkcd.com/2347/" target="_blank" rel="noopener noreferrer"
+        style="color:#555;">XKCD #2347</a>.
+        Block width reflects package size (log-scaled relative to median).
+        Position in tower reflects criticality &amp; risk &mdash;
+        the most fragile, critical dependencies form the foundation.
+        <strong>Drag any block</strong> to see what happens when you
+        remove a piece of the tower.
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="tooltip"></div>
+
+<script>
+(function() {
+  'use strict';
+
+  var BLOCK_DATA = [{"id": "block-merge-descriptors", "x": 81.9, "y": 434.1, "width": 34.4, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "merge-descriptors", "risk": "critical", "info": {"name": "merge-descriptors", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 1, "days_since_update": 866, "weekly_downloads": 83017697, "size_bytes": 4373, "staleness": 80, "fragility": 100, "criticality": 30, "last_updated_year": 2024}}, {"id": "block-proxy-addr", "x": 126.3, "y": 434.1, "width": 50.2, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "proxy-addr", "risk": "critical", "info": {"name": "proxy-addr", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 2, "days_since_update": 1765, "weekly_downloads": 67213654, "size_bytes": 15399, "staleness": 80, "fragility": 70, "criticality": 30, "last_updated_year": 2022}}, {"id": "block-pbkdf2-password", "x": 183.7, "y": 434.1, "width": 56.0, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "pbkdf2-password", "risk": "critical", "info": {"name": "pbkdf2-password", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 1, "days_since_update": 3470, "weekly_downloads": 0, "size_bytes": 0, "staleness": 100, "fragility": 100, "criticality": 30, "last_updated_year": 2017}}, {"id": "block-escape-html", "x": 242.5, "y": 433.8, "width": 56.0, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "escape-html", "risk": "critical", "info": {"name": "escape-html", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 1, "days_since_update": 3864, "weekly_downloads": 75644213, "size_bytes": 0, "staleness": 100, "fragility": 100, "criticality": 30, "last_updated_year": 2016}}, {"id": "block-once", "x": 300.4, "y": 433.6, "width": 56.0, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "once", "risk": "critical", "info": {"name": "once", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 1, "days_since_update": 3493, "weekly_downloads": 109373565, "size_bytes": 0, "staleness": 100, "fragility": 100, "criticality": 30, "last_updated_year": 2017}}, {"id": "block-after", "x": 360.1, "y": 434.2, "width": 56.0, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "after", "risk": "critical", "info": {"name": "after", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 2, "days_since_update": 3515, "weekly_downloads": 1644439, "size_bytes": 0, "staleness": 100, "fragility": 70, "criticality": 30, "last_updated_year": 2017}}, {"id": "block-on-finished", "x": 415.8, "y": 433.9, "width": 48.4, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "on-finished", "risk": "critical", "info": {"name": "on-finished", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 2, "days_since_update": 1498, "weekly_downloads": 96178844, "size_bytes": 13679, "staleness": 80, "fragility": 70, "criticality": 30, "last_updated_year": 2022}}, {"id": "block-depd", "x": 447.2, "y": 434.3, "width": 11.2, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "depd", "risk": "critical", "info": {"name": "depd", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 1, "days_since_update": 2713, "weekly_downloads": 106584404, "size_bytes": 27117, "staleness": 100, "fragility": 100, "criticality": 30, "last_updated_year": 2019}}, {"id": "block-parseurl", "x": 88.9, "y": 400.2, "width": 44.5, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "parseurl", "risk": "warning", "info": {"name": "parseurl", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 2541, "weekly_downloads": 72532944, "size_bytes": 10299, "staleness": 100, "fragility": 40, "criticality": 30, "last_updated_year": 2020}}, {"id": "block-accepts", "x": 140.4, "y": 400.1, "width": 51.5, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "accepts", "risk": "warning", "info": {"name": "accepts", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 4, "days_since_update": 1518, "weekly_downloads": 92630987, "size_bytes": 16795, "staleness": 80, "fragility": 40, "criticality": 30, "last_updated_year": 2022}}, {"id": "block-vary", "x": 196.7, "y": 399.6, "width": 56.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "vary", "risk": "warning", "info": {"name": "vary", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 3111, "weekly_downloads": 73413946, "size_bytes": 0, "staleness": 100, "fragility": 40, "criticality": 30, "last_updated_year": 2018}}, {"id": "block-etag", "x": 257.4, "y": 400.3, "width": 56.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "etag", "risk": "warning", "info": {"name": "etag", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 3122, "weekly_downloads": 72316044, "size_bytes": 0, "staleness": 100, "fragility": 40, "criticality": 30, "last_updated_year": 2018}}, {"id": "block-fresh", "x": 316.4, "y": 399.6, "width": 56.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "fresh", "risk": "warning", "info": {"name": "fresh", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 4, "days_since_update": 3120, "weekly_downloads": 88056830, "size_bytes": 0, "staleness": 100, "fragility": 40, "criticality": 30, "last_updated_year": 2018}}, {"id": "block-hbs", "x": 373.4, "y": 400.1, "width": 55.5, "height": 32, "color": "#FF9999", "edge": "#CC3333", "hover": "#FF7777", "label": "hbs", "risk": "critical", "info": {"name": "hbs", "ecosystem": "node", "direct": true, "risk": "critical", "maintainers": 2, "days_since_update": 1596, "weekly_downloads": 348155, "size_bytes": 21595, "staleness": 80, "fragility": 70, "criticality": 30, "last_updated_year": 2022}}, {"id": "block-content-type", "x": 428.1, "y": 399.9, "width": 44.7, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "content-type", "risk": "warning", "info": {"name": "content-type", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 1157, "weekly_downloads": 74926260, "size_bytes": 10471, "staleness": 80, "fragility": 40, "criticality": 30, "last_updated_year": 2023}}, {"id": "block-encodeurl", "x": 85.0, "y": 365.6, "width": 39.6, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "encodeurl", "risk": "warning", "info": {"name": "encodeurl", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 733, "weekly_downloads": 106335427, "size_bytes": 6980, "staleness": 80, "fragility": 40, "criticality": 30, "last_updated_year": 2024}}, {"id": "block-range-parser", "x": 128.4, "y": 366.3, "width": 41.9, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "range-parser", "risk": "warning", "info": {"name": "range-parser", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 6, "days_since_update": 2517, "weekly_downloads": 77592497, "size_bytes": 8457, "staleness": 100, "fragility": 20, "criticality": 30, "last_updated_year": 2020}}, {"id": "block-morgan", "x": 183.3, "y": 365.9, "width": 61.6, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "morgan", "risk": "warning", "info": {"name": "morgan", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 2, "days_since_update": 257, "weekly_downloads": 10088107, "size_bytes": 30593, "staleness": 40, "fragility": 70, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-ejs", "x": 271.7, "y": 365.6, "width": 109.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "ejs", "risk": "warning", "info": {"name": "ejs", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 1, "days_since_update": 26, "weekly_downloads": 29719759, "size_bytes": 204915, "staleness": 0, "fragility": 100, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-debug", "x": 363.0, "y": 365.8, "width": 68.2, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "debug", "risk": "warning", "info": {"name": "debug", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 2, "days_since_update": 199, "weekly_downloads": 580768002, "size_bytes": 42793, "staleness": 40, "fragility": 70, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-method-override", "x": 425.9, "y": 365.6, "width": 50.2, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "method-override", "risk": "warning", "info": {"name": "method-override", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 6, "days_since_update": 2820, "weekly_downloads": 1797834, "size_bytes": 15473, "staleness": 100, "fragility": 20, "criticality": 30, "last_updated_year": 2019}}, {"id": "block-cookie-signature", "x": 103.5, "y": 331.9, "width": 35.8, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "cookie-signature", "risk": "warning", "info": {"name": "cookie-signature", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 518, "weekly_downloads": 89174134, "size_bytes": 4993, "staleness": 60, "fragility": 40, "criticality": 30, "last_updated_year": 2025}}, {"id": "block-vhost", "x": 152.5, "y": 332.4, "width": 56.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "vhost", "risk": "warning", "info": {"name": "vhost", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 7, "days_since_update": 3822, "weekly_downloads": 0, "size_bytes": 0, "staleness": 100, "fragility": 20, "criticality": 30, "last_updated_year": 2016}}, {"id": "block-qs", "x": 246.9, "y": 332.3, "width": 123.1, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "qs", "risk": "warning", "info": {"name": "qs", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 2, "days_since_update": 44, "weekly_downloads": 156863900, "size_bytes": 306988, "staleness": 10, "fragility": 70, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-router", "x": 344.4, "y": 332.1, "width": 70.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "router", "risk": "warning", "info": {"name": "router", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 370, "weekly_downloads": 31664848, "size_bytes": 46851, "staleness": 60, "fragility": 40, "criticality": 30, "last_updated_year": 2025}}, {"id": "block-cookie-parser", "x": 406.3, "y": 331.9, "width": 47.7, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "cookie-parser", "risk": "warning", "info": {"name": "cookie-parser", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 539, "weekly_downloads": 7554928, "size_bytes": 12977, "staleness": 60, "fragility": 40, "criticality": 30, "last_updated_year": 2025}}, {"id": "block-statuses", "x": 82.7, "y": 298.2, "width": 47.1, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "statuses", "risk": "warning", "info": {"name": "statuses", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 4, "days_since_update": 298, "weekly_downloads": 144628759, "size_bytes": 12505, "staleness": 40, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-connect-redis", "x": 140.3, "y": 298.3, "width": 61.6, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "connect-redis", "risk": "warning", "info": {"name": "connect-redis", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 3, "days_since_update": 290, "weekly_downloads": 1094945, "size_bytes": 30524, "staleness": 40, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-eslint", "x": 245.6, "y": 298.2, "width": 140.0, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "eslint", "risk": "warning", "info": {"name": "eslint", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 2, "days_since_update": 11, "weekly_downloads": 125541909, "size_bytes": 2891983, "staleness": 0, "fragility": 70, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-express-session", "x": 358.7, "y": 298.0, "width": 81.3, "height": 32, "color": "#FFD699", "edge": "#CC8800", "hover": "#FFCA70", "label": "express-session", "risk": "warning", "info": {"name": "express-session", "ecosystem": "node", "direct": true, "risk": "warning", "maintainers": 2, "days_since_update": 68, "weekly_downloads": 3580431, "size_bytes": 77151, "staleness": 10, "fragility": 70, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-type-is", "x": 429.2, "y": 297.9, "width": 55.3, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "type-is", "risk": "normal", "info": {"name": "type-is", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 5, "days_since_update": 370, "weekly_downloads": 90051170, "size_bytes": 21269, "staleness": 60, "fragility": 20, "criticality": 30, "last_updated_year": 2025}}, {"id": "block-serve-static", "x": 102.6, "y": 263.9, "width": 49.1, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "serve-static", "risk": "normal", "info": {"name": "serve-static", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 106, "weekly_downloads": 99686946, "size_bytes": 14335, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-finalhandler", "x": 155.4, "y": 263.7, "width": 52.7, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "finalhandler", "risk": "normal", "info": {"name": "finalhandler", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 120, "weekly_downloads": 106245783, "size_bytes": 18111, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-content-disposition", "x": 211.4, "y": 263.6, "width": 53.6, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "content-disposition", "risk": "normal", "info": {"name": "content-disposition", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 4, "days_since_update": 133, "weekly_downloads": 98430321, "size_bytes": 19215, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-cookie", "x": 279.3, "y": 264.3, "width": 75.6, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "cookie", "risk": "normal", "info": {"name": "cookie", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 125, "weekly_downloads": 132953923, "size_bytes": 60539, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-send", "x": 352.9, "y": 263.8, "width": 62.6, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "send", "risk": "normal", "info": {"name": "send", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 4, "days_since_update": 106, "weekly_downloads": 103951149, "size_bytes": 32200, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-http-errors", "x": 413.8, "y": 264.4, "width": 53.5, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "http-errors", "risk": "normal", "info": {"name": "http-errors", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 4, "days_since_update": 131, "weekly_downloads": 132469671, "size_bytes": 19064, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-cookie-session", "x": 113.4, "y": 230.1, "width": 57.3, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "cookie-session", "risk": "normal", "info": {"name": "cookie-session", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 6, "days_since_update": 257, "weekly_downloads": 343226, "size_bytes": 23964, "staleness": 40, "fragility": 20, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-body-parser", "x": 178.1, "y": 229.9, "width": 66.5, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "body-parser", "risk": "normal", "info": {"name": "body-parser", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 83, "weekly_downloads": 104942833, "size_bytes": 39481, "staleness": 10, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-mocha", "x": 284.3, "y": 229.9, "width": 140.0, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "mocha", "risk": "normal", "info": {"name": "mocha", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 147, "weekly_downloads": 14100668, "size_bytes": 2305043, "staleness": 20, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-nyc", "x": 394.8, "y": 229.6, "width": 74.5, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "nyc", "risk": "normal", "info": {"name": "nyc", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 3, "days_since_update": 37, "weekly_downloads": 0, "size_bytes": 57486, "staleness": 10, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-mime-types", "x": 151.1, "y": 196.2, "width": 56.5, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "mime-types", "risk": "normal", "info": {"name": "mime-types", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 5, "days_since_update": 131, "weekly_downloads": 193801157, "size_bytes": 22871, "staleness": 20, "fragility": 20, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-marked", "x": 251.3, "y": 195.6, "width": 137.6, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "marked", "risk": "normal", "info": {"name": "marked", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 4, "days_since_update": 11, "weekly_downloads": 35113592, "size_bytes": 444731, "staleness": 0, "fragility": 40, "criticality": 30, "last_updated_year": 2026}}, {"id": "block-supertest", "x": 358.0, "y": 195.9, "width": 69.5, "height": 32, "color": "#D4D4D4", "edge": "#888888", "hover": "#BEBEBE", "label": "supertest", "risk": "normal", "info": {"name": "supertest", "ecosystem": "node", "direct": true, "risk": "normal", "maintainers": 6, "days_since_update": 84, "weekly_downloads": 0, "size_bytes": 45668, "staleness": 10, "fragility": 20, "criticality": 30, "last_updated_year": 2026}}];
+  var ANNOTATION = {"cx": 447.2, "cy": 434.3, "layer": 0, "name": "depd", "maintainers": 1, "days": 2713};
+  var CANVAS_W = 777;
+  var CANVAS_H = 512;
+  var PLAT_X = 258.7;
+  var PLAT_Y = 452.0;
+  var PLAT_W = 457.3;
+  var TITLE = "EXPRESS";
+  var CURRENT_YEAR = 2026;
+
+  // --- Matter.js setup ---
+  var Engine = Matter.Engine,
+      Render = Matter.Render,
+      Runner = Matter.Runner,
+      Bodies = Matter.Bodies,
+      Body = Matter.Body,
+      Sleeping = Matter.Sleeping,
+      Composite = Matter.Composite,
+      Mouse = Matter.Mouse,
+      MouseConstraint = Matter.MouseConstraint,
+      Events = Matter.Events,
+      Query = Matter.Query;
+
+  var canvas = document.getElementById('tower-canvas');
+
+  // Enable sleeping so bodies rest without being static
+  var engine = Engine.create({
+    gravity: { x: 0, y: 1.5 },
+    enableSleeping: true,
+  });
+
+  var render = Render.create({
+    canvas: canvas,
+    engine: engine,
+    options: {
+      width: CANVAS_W,
+      height: CANVAS_H,
+      wireframes: false,
+      background: '#ffffff',
+      pixelRatio: 1,
+    }
+  });
+
+  // --- Ground platform ---
+  var ground = Bodies.rectangle(PLAT_X, PLAT_Y + 10, PLAT_W, 20, {
+    isStatic: true,
+    render: { fillStyle: '#AAAAAA', strokeStyle: '#555555', lineWidth: 2 },
+    chamfer: { radius: 3 },
+    label: '__ground__',
+  });
+
+  // Invisible walls
+  var wallL = Bodies.rectangle(-10, CANVAS_H / 2, 20, CANVAS_H * 2, {
+    isStatic: true, render: { visible: false }, label: '__wall__',
+  });
+  var wallR = Bodies.rectangle(CANVAS_W + 10, CANVAS_H / 2, 20, CANVAS_H * 2, {
+    isStatic: true, render: { visible: false }, label: '__wall__',
+  });
+  // Floor below ground to catch falling blocks
+  var floor = Bodies.rectangle(CANVAS_W / 2, CANVAS_H + 50, CANVAS_W * 3, 100, {
+    isStatic: true, render: { visible: false }, label: '__floor__',
+  });
+
+  Composite.add(engine.world, [ground, wallL, wallR, floor]);
+
+  // --- Create block bodies as sleeping (not static) ---
+  // Sleeping bodies stay still until something collides with them.
+  // This avoids the explosive overlap-resolution that happens when
+  // switching many bodies from static to dynamic at once.
+  var blockBodies = [];
+  BLOCK_DATA.forEach(function(b) {
+    var body = Bodies.rectangle(b.x, b.y, b.width, b.height, {
+      chamfer: { radius: 3 },
+      render: {
+        fillStyle: b.color,
+        strokeStyle: b.edge,
+        lineWidth: 1.5,
+      },
+      friction: 0.9,
+      frictionStatic: 2.0,
+      restitution: 0.05,
+      density: 0.005,
+      label: b.id,
+      isSleeping: true,
+    });
+    body._blockData = b;
+    blockBodies.push(body);
+    Composite.add(engine.world, body);
+  });
+
+  // --- Mouse interaction ---
+  var mouse = Mouse.create(render.canvas);
+  var mouseConstraint = MouseConstraint.create(engine, {
+    mouse: mouse,
+    constraint: {
+      stiffness: 0.2,
+      render: { visible: false },
+    }
+  });
+  Composite.add(engine.world, mouseConstraint);
+  render.mouse = mouse;
+
+  // Wake up the dragged body (sleeping neighbours wake naturally on collision)
+  Events.on(mouseConstraint, 'startdrag', function(e) {
+    if (e.body) {
+      Sleeping.set(e.body, false);
+    }
+  });
+
+  // --- Sidebar and tooltip DOM references ---
+  var tooltip = document.getElementById('tooltip');
+  var detailPanel = document.getElementById('hover-detail');
+  var detailName = document.getElementById('detail-name');
+  var detailType = document.getElementById('detail-type');
+  var mUpdated = document.getElementById('m-updated');
+  var mMaintainers = document.getElementById('m-maintainers');
+  var mDownloads = document.getElementById('m-downloads');
+  var mSize = document.getElementById('m-size');
+  var mStaleness = document.getElementById('m-staleness');
+  var mFragility = document.getElementById('m-fragility');
+  var mCriticality = document.getElementById('m-criticality');
+  var mDays = document.getElementById('m-days');
+
+  function formatDownloads(n) {
+    if (!n) return '—';
+    if (n >= 1e6) return (n/1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return (n/1e3).toFixed(0) + 'K';
+    return n.toString();
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return '—';
+    if (bytes >= 1e6) return (bytes/1e6).toFixed(1) + ' MB';
+    if (bytes >= 1e3) return (bytes/1e3).toFixed(0) + ' KB';
+    return bytes + ' B';
+  }
+
+  var hoveredBody = null;
+
+  // --- Draw labels, title, and handle hover on top of physics bodies ---
+  Events.on(render, 'afterRender', function() {
+    var ctx = render.context;
+
+    // Draw title with bracket
+    var topY = 30;
+    var bracketHalf = Math.min(PLAT_W / 2, CANVAS_W / 2 - 60);
+    var cx = PLAT_X;
+
+    ctx.save();
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - bracketHalf, topY + 20);
+    ctx.lineTo(cx - bracketHalf, topY);
+    ctx.lineTo(cx + bracketHalf, topY);
+    ctx.lineTo(cx + bracketHalf, topY + 20);
+    ctx.stroke();
+
+    ctx.font = "bold 16px 'Comic Neue', 'Comic Sans MS', cursive";
+    ctx.fillStyle = '#333';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(TITLE, cx, topY - 4);
+    ctx.restore();
+
+    // Draw block labels
+    blockBodies.forEach(function(body) {
+      if (!body._blockData) return;
+      var b = body._blockData;
+      ctx.save();
+      ctx.translate(body.position.x, body.position.y);
+      ctx.rotate(body.angle);
+      var fontSize = Math.min(10, Math.max(6, b.width / 7));
+      ctx.font = (b.risk === 'critical' ? 'bold ' : '') + fontSize + "px 'Comic Neue', 'Comic Sans MS', cursive";
+      ctx.fillStyle = '#333';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      var maxChars = Math.floor(b.width / (fontSize * 0.6));
+      var label = b.label.length > maxChars ? b.label.slice(0, maxChars - 1) + '…' : b.label;
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    });
+
+    // Draw annotation arrow if present — arrow goes from the block
+    // (which is at the far right of its layer) rightward to the text.
+    if (ANNOTATION) {
+      var annBody = null;
+      blockBodies.forEach(function(b) {
+        if (b._blockData && b._blockData.info && b._blockData.info.name === ANNOTATION.name) {
+          annBody = b;
+        }
+      });
+      if (annBody) {
+        var ax = annBody.position.x;
+        var ay = annBody.position.y;
+        var bw = annBody._blockData.width;
+        // Start arrow from the right edge of the block
+        var arrowStartX = ax + bw / 2 + 4;
+        var annTextX = arrowStartX + 40;
+        var annTextY = ay;
+
+        ctx.save();
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(arrowStartX, ay);
+        ctx.lineTo(annTextX - 5, annTextY);
+        ctx.stroke();
+
+        // Arrowhead pointing left (toward the block)
+        ctx.fillStyle = '#333';
+        ctx.beginPath();
+        ctx.moveTo(arrowStartX, ay);
+        ctx.lineTo(arrowStartX + 7, ay - 4);
+        ctx.lineTo(arrowStartX + 7, ay + 4);
+        ctx.fill();
+
+        ctx.font = "11px 'Comic Neue', 'Comic Sans MS', cursive";
+        ctx.fillStyle = '#333';
+        ctx.textAlign = 'left';
+
+        var lines = [];
+        if (ANNOTATION.maintainers <= 1 && ANNOTATION.days > 365) {
+          var yearsAgo = Math.floor(ANNOTATION.days / 365);
+          lines = ['A PROJECT SOME RANDOM PERSON', 'HAS BEEN THANKLESSLY', 'MAINTAINING SINCE ~' + (CURRENT_YEAR - yearsAgo)];
+        } else if (ANNOTATION.maintainers <= 1) {
+          lines = ['A PROJECT SOME RANDOM', 'PERSON IS QUIETLY MAINTAINING'];
+        } else {
+          lines = [ANNOTATION.maintainers + ' PEOPLE QUIETLY', 'MAINTAINING THIS CRITICAL PIECE'];
+        }
+        lines.forEach(function(line, i) {
+          ctx.fillText(line, annTextX, annTextY - 10 + i * 16);
+        });
+        ctx.restore();
+      }
+    }
+
+    // Legend at bottom
+    var legendY = CANVAS_H - 20;
+    var legendItems = [
+      ['#D4D4D4', 'Well-maintained'],
+      ['#FFD699', 'Getting stale / few maintainers'],
+      ['#FF9999', 'Critical risk (old + solo maintainer)'],
+    ];
+    var lx = 20;
+    ctx.save();
+    legendItems.forEach(function(item) {
+      ctx.fillStyle = item[0];
+      ctx.strokeStyle = '#666';
+      ctx.lineWidth = 1;
+      ctx.fillRect(lx, legendY, 14, 14);
+      ctx.strokeRect(lx, legendY, 14, 14);
+      ctx.fillStyle = '#555';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item[1], lx + 20, legendY + 7);
+      lx += 20 + ctx.measureText(item[1]).width + 30;
+    });
+    ctx.restore();
+
+    // --- Hover detection (runs each frame inside the single afterRender) ---
+    var mousePos = mouse.position;
+    var bodies = Composite.allBodies(engine.world);
+    var found = Query.point(bodies, mousePos);
+    var newHovered = null;
+
+    for (var i = 0; i < found.length; i++) {
+      if (found[i]._blockData) {
+        newHovered = found[i];
+        break;
+      }
+    }
+
+    if (newHovered !== hoveredBody) {
+      if (hoveredBody && hoveredBody._blockData) {
+        hoveredBody.render.fillStyle = hoveredBody._blockData.color;
+      }
+      hoveredBody = newHovered;
+      if (hoveredBody && hoveredBody._blockData) {
+        hoveredBody.render.fillStyle = hoveredBody._blockData.hover;
+        var info = hoveredBody._blockData.info;
+        var yearStr = info.last_updated_year ? '~' + info.last_updated_year : 'Unknown';
+        var typeLabel = (info.direct ? 'Direct' : 'Transitive') + ' · ' + info.ecosystem;
+
+        detailPanel.classList.add('active');
+        detailName.style.color = '#333';
+        detailName.textContent = info.name;
+
+        while (detailType.firstChild) detailType.removeChild(detailType.firstChild);
+        detailType.appendChild(document.createTextNode(typeLabel + ' '));
+        var badge = document.createElement('span');
+        badge.className = 'risk-badge risk-' + info.risk;
+        badge.textContent = info.risk.charAt(0).toUpperCase() + info.risk.slice(1);
+        detailType.appendChild(badge);
+
+        mUpdated.textContent = yearStr;
+        mMaintainers.textContent = info.maintainers;
+        mDownloads.textContent = formatDownloads(info.weekly_downloads);
+        mSize.textContent = formatSize(info.size_bytes);
+        mStaleness.textContent = info.staleness + '%';
+        mFragility.textContent = info.fragility + '%';
+        mCriticality.textContent = info.criticality + '%';
+        mDays.textContent = info.days_since_update || '—';
+      }
+    }
+
+    if (hoveredBody && hoveredBody._blockData) {
+      var info = hoveredBody._blockData.info;
+      var rect = canvas.getBoundingClientRect();
+      var mx = mousePos.x * (rect.width / CANVAS_W) + rect.left;
+      var my = mousePos.y * (rect.height / CANVAS_H) + rect.top;
+      tooltip.textContent = '';
+      var strong = document.createElement('strong');
+      strong.textContent = info.name;
+      tooltip.appendChild(strong);
+      tooltip.appendChild(document.createElement('br'));
+      tooltip.appendChild(document.createTextNode('Maintainers: ' + info.maintainers));
+      tooltip.appendChild(document.createElement('br'));
+      tooltip.appendChild(document.createTextNode('Last updated: ' + (info.last_updated_year ? '~' + info.last_updated_year : 'Unknown')));
+      tooltip.style.display = 'block';
+      tooltip.style.left = (mx + 14) + 'px';
+      tooltip.style.top = (my - 10) + 'px';
+    } else {
+      tooltip.style.display = 'none';
+    }
+  });
+
+  // --- Start ---
+  Render.run(render);
+  var runner = Runner.create();
+  Runner.run(runner, engine);
+
+})();
+</script>
+
+</body>
+</html>
