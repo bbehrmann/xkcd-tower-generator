@@ -2,7 +2,7 @@
 
 Generate [XKCD #2347](https://xkcd.com/2347/)-style dependency tower diagrams for any project. Analyzes your dependencies, scores them by risk (staleness, maintainer count, criticality), and builds a visual tower where the most fragile packages form the foundation.
 
-![XKCD 2347](https://imgs.xkcd.com/comics/dependency.png)
+![OpenClaw dependency tower](examples/openclaw_tower.png)
 
 ## Supported Ecosystems
 
@@ -15,7 +15,7 @@ Generate [XKCD #2347](https://xkcd.com/2347/)-style dependency tower diagrams fo
 pip install -e .
 ```
 
-Requires Python 3.9+.
+Requires Python 3.10+.
 
 ## Usage
 
@@ -56,20 +56,33 @@ xkcd-tower . --title "My App" --dpi 300
    - **Staleness** — how long since the last release
    - **Fragility** — how few maintainers the package has
    - **Criticality** — how many other dependencies rely on it
-4. **Layout** — Arranges variable-width blocks into a balanced pyramid (wider blocks centered, each layer no wider than the one below)
+4. **Layout** — Arranges variable-width blocks into a rectangular tower using greedy bin-packing (wider blocks centered within each layer)
 5. **Render** — Outputs the tower as PNG, interactive HTML (with physics!), or text
 
 Block widths are proportional to package size using a log scale normalized against the median. Larger packages get wider blocks.
 
 ## Interactive Physics (HTML output)
 
-The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. The tower starts frozen in its balanced pyramid state. Click and drag any block to interact — the remaining blocks will react with realistic gravity, friction, and collisions. Pull out a foundation block to see the tower collapse.
+The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Blocks start sleeping in place and wake on contact — click and drag any block to interact and the remaining blocks will react with realistic gravity, friction, and collisions. Pull out a foundation block to see the tower collapse.
 
 ## Risk Levels
 
 - **Normal** — Well-maintained, multiple contributors
 - **Warning** — Getting stale or few maintainers
 - **Critical** — Old + solo maintainer = the "Nebraska" problem
+
+## Examples
+
+Pre-built interactive towers are included in the [`examples/`](examples/) directory:
+
+- [`openclaw_tower.html`](examples/openclaw_tower.html) — [OpenClaw](https://github.com/OpenInterpreter/OpenClaw) dependency tower
+- [`express_tower.html`](examples/express_tower.html) — [Express.js](https://github.com/expressjs/express) dependency tower
+
+Download any HTML file and open it in a browser to drag blocks around and explore the tower.
+
+## Status
+
+This is an early work in progress. The output is functional but there's plenty of room for improvement to get it closer to the look and feel of the [original XKCD #2347 comic](https://xkcd.com/2347/). PRs are welcome — if you can make the tower look more like Randall's hand-drawn style, please submit one!
 
 ## Dependencies
 
@@ -78,4 +91,4 @@ The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics s
 
 ## License
 
-MIT
+Apache-2.0 — see [LICENSE](LICENSE) for details.
