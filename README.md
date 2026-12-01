@@ -66,7 +66,9 @@ Block widths are proportional to package size using a log scale normalized again
 
 ## Interactive Physics (HTML output)
 
-The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Blocks start sleeping in place and wake on contact — click and drag any block to interact and the remaining blocks will react with realistic gravity, friction, and collisions. Pull out a foundation block to see the tower collapse.
+The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Click and drag any block; the rest react with gravity, friction, and collisions.
+
+The tower is built the way the comic draws it: the whole thing stands on a slab hanging out over a drop, and the only thing holding up the overhang is one thin prop, the project's "Nebraska" package (the one the caption points at). Pull a normal block and you get some local damage. Pull the prop and the slab tips off the cliff and takes the entire tower with it.
 
 ## AI Review (`--ai`)
 
