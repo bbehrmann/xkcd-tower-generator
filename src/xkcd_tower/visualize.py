@@ -1,6 +1,7 @@
 """Generate XKCD-style dependency tower visualizations."""
 
 import random
+import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,13 +15,37 @@ from .scoring import BlockInfo
 from .colors import COLORS, EDGE_COLORS
 
 
+def _template_caption(block: BlockInfo) -> list[str]:
+    """Fallback XKCD-style caption built from a block's metrics."""
+    if block.maintainer_count <= 1:
+        lines = ["A PROJECT SOME", "RANDOM PERSON"]
+        if block.days_since_update > 1825:
+            years = int(block.days_since_update / 365)
+            current_year = datetime.now(timezone.utc).year
+            lines += ["HAS BEEN THANKLESSLY", f"MAINTAINING SINCE ~{current_year - years}"]
+        elif block.days_since_update > 365:
+            lines += ["HAS BEEN THANKLESSLY", "MAINTAINING"]
+        else:
+            lines.append("IS MASS-MAINTAINING")
+        return lines
+    lines = [f"{block.maintainer_count} PEOPLE", "QUIETLY MAINTAINING"]
+    lines.append("THIS SINCE FOREVER" if block.days_since_update > 365 else "THIS CRITICAL PIECE")
+    return lines
+
+
 def generate_tower_image(
     blocks: list[BlockInfo],
     output_path: str = "dependency_tower.png",
     title: str = "YOUR PROJECT",
     dpi: int = 150,
+    caption: list[str] | None = None,
 ) -> str:
-    """Generate an XKCD-style dependency tower PNG."""
+    """Generate an XKCD-style dependency tower PNG.
+
+    If ``caption`` is given (e.g. from the AI review), it is drawn pointing at
+    the featured "Nebraska" block (the narrowest one) instead of the
+    template annotation on the lowest critical block.
+    """
     if not blocks:
         print("No dependencies to visualize.")
         return ""
@@ -73,6 +98,8 @@ def generate_tower_image(
 
         # Track positions for annotation arrows
         critical_blocks_pos = []
+        nebraska = min(blocks, key=lambda b: b.block_width)
+        nebraska_pos = None
 
         # Draw each layer
         for layer_idx in range(num_layers):
@@ -131,6 +158,8 @@ def generate_tower_image(
                 )
 
                 # Track critical blocks for annotations
+                if block is nebraska:
+                    nebraska_pos = (bx + block.block_width / 2, by + BLOCK_HEIGHT / 2, block)
                 if block.risk_level == "critical":
                     critical_blocks_pos.append((
                         bx + block.block_width / 2,
@@ -161,44 +190,25 @@ def generate_tower_image(
             color="#333333",
         )
 
-        # --- Annotate the most critical block at the base ---
-        if critical_blocks_pos:
-            # Pick the critical block on the lowest layer
-            critical_blocks_pos.sort(key=lambda t: t[1])
-            cx, cy, cblock = critical_blocks_pos[0]
+        # --- Annotate the featured block ---
+        # AI caption → the chosen "Nebraska" block; otherwise the template
+        # caption on the critical block on the lowest layer.
+        target = None
+        if caption and nebraska_pos:
+            target, annotation_lines = nebraska_pos, list(caption)
+        elif critical_blocks_pos:
+            target = min(critical_blocks_pos, key=lambda t: t[1])
+            annotation_lines = _template_caption(target[2])
 
-            # Build annotation text in XKCD style
-            annotation_lines = []
-            if cblock.maintainer_count <= 1:
-                annotation_lines.append("A PROJECT SOME")
-                annotation_lines.append("RANDOM PERSON")
-                if cblock.days_since_update > 1825:
-                    years = int(cblock.days_since_update / 365)
-                    current_year = datetime.now(timezone.utc).year
-                    annotation_lines.append("HAS BEEN THANKLESSLY")
-                    annotation_lines.append(f"MAINTAINING SINCE ~{current_year - years}")
-                elif cblock.days_since_update > 365:
-                    annotation_lines.append("HAS BEEN THANKLESSLY")
-                    annotation_lines.append("MAINTAINING")
-                else:
-                    annotation_lines.append("IS MASS-MAINTAINING")
-            else:
-                annotation_lines.append(f"{cblock.maintainer_count} PEOPLE")
-                if cblock.days_since_update > 365:
-                    annotation_lines.append("QUIETLY MAINTAINING")
-                    annotation_lines.append("THIS SINCE FOREVER")
-                else:
-                    annotation_lines.append("QUIETLY MAINTAINING")
-                    annotation_lines.append("THIS CRITICAL PIECE")
-
+        if target:
+            cx, cy, _ = target
             # Place annotation to the right of the tower
             ann_x = CENTER_X + max_layer_width / 2 + 1.2
-            ann_y = cy
 
             ax.annotate(
                 "\n".join(annotation_lines),
                 xy=(cx, cy),
-                xytext=(ann_x, ann_y),
+                xytext=(ann_x, cy),
                 fontsize=9,
                 ha="left",
                 va="center",
@@ -234,7 +244,7 @@ def generate_tower_image(
     return output_path
 
 
-def generate_text_report(blocks: list[BlockInfo]) -> str:
+def generate_text_report(blocks: list[BlockInfo], ai_summary: str = "") -> str:
     """Generate a text-based tower listing."""
     if not blocks:
         return "No dependencies found."
@@ -278,6 +288,10 @@ def generate_text_report(blocks: list[BlockInfo]) -> str:
                         f"Fragility: {b.fragility_score:.1%}  "
                         f"Staleness: {b.staleness_score:.1%}  "
                         f"Criticality: {b.criticality_score:.1%}")
+            if b.heuristic_risk_level:
+                lines.append(f"     🤖 Risk adjusted by AI review (heuristic said: {b.heuristic_risk_level})")
+            if b.ai_note:
+                lines.append(f"     🤖 {b.ai_note}")
 
     # Summary stats
     lines.append("")
@@ -302,6 +316,11 @@ def generate_text_report(blocks: list[BlockInfo]) -> str:
             if b.risk_level == "critical":
                 lines.append(f"     → {b.name} ({b.maintainer_count} maintainer, "
                            f"{b.days_since_update}d since update)")
+
+    if ai_summary:
+        lines.append("")
+        lines.append("  🤖 AI REVIEW:")
+        lines.extend("     " + l for l in textwrap.wrap(ai_summary, 74))
 
     lines.append("=" * 80)
     return "\n".join(lines)
