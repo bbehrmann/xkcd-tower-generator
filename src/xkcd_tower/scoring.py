@@ -7,7 +7,7 @@ from .registry import PackageMetadata
 
 
 # Block dimension bounds — width varies with package size, height is fixed.
-MIN_BLOCK_WIDTH = 0.4
+MIN_BLOCK_WIDTH = 0.6  # never narrower than tall, or blocks tip over under physics
 MAX_BLOCK_WIDTH = 2.5
 DEFAULT_BLOCK_WIDTH = 1.0
 EXAGGERATED_MIN_WIDTH = 0.2  # extra-narrow for the single smallest package
@@ -260,6 +260,13 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
 
     if current_layer:
         layers.append(current_layer)
+
+    # Greedy packing leaves rows of slightly different widths. Order them
+    # widest-first so every row sits entirely over the row below it; with
+    # physics on, a row that overhangs the one beneath sheds its edge blocks
+    # and brings the tower down on its own. The sort is stable, so rows of
+    # equal width keep their most-critical-at-the-bottom order.
+    layers.sort(key=lambda layer: sum(b.block_width for b in layer), reverse=True)
 
     # Insert narrowest into layer 0
     if layers:

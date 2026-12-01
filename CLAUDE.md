@@ -42,9 +42,14 @@ Key data flow: `DependencyInfo` → `PackageMetadata` → `BlockInfo` (with scor
 
 ## Key Design Details
 
-- Block widths are proportional to package size (log-scaled, median-normalized). Height is fixed. Bounds: `MIN_BLOCK_WIDTH=0.4`, `MAX_BLOCK_WIDTH=2.5`. `PX_PER_UNIT=56` in HTML output.
+- Block widths are proportional to package size (log-scaled, median-normalized). Height is fixed. Bounds: `MIN_BLOCK_WIDTH=0.6` (never narrower than tall, or blocks tip under physics), `MAX_BLOCK_WIDTH=2.5`. `PX_PER_UNIT=56` in HTML output.
 - Risk level is `0.4 * staleness + 0.6 * fragility`. Thresholds: >=0.7 = critical, >=0.4 = warning.
-- Tower layout uses greedy bin-packing with variable-width blocks. Each layer is no wider than the one below. Wider blocks are center-weighted within each layer for visual balance.
+- Tower layout uses greedy bin-packing with variable-width blocks. Packed layers are then sorted widest-first so each layer is no wider than the one below. Wider blocks are center-weighted within each layer for visual balance (the HTML output instead puts each row's two widest blocks at its ends as cornerstones).
 - Foundation score (determines bottom placement) = `0.3 * criticality + 0.4 * fragility + 0.3 * staleness`.
-- HTML output uses Matter.js for physics. Blocks start frozen (static) and become dynamic on first drag interaction. High friction (0.9) and static friction (2.0) keep the tower stable.
+- HTML output uses Matter.js for physics, built so the featured "Nebraska" package (the narrowest block) is genuinely load-bearing:
+  - The tower stands on a dynamic slab. The slab's left part rests on a static cliff; its right end overhangs a drop and rests only on the Nebraska package, drawn as a thin prop. The cliff edge is placed left of the tower's centre of mass, and the drop is sized (`TIP_SLOPE`) so the slab tips ~45° once the prop is gone, past the ~27° where blocks (friction 0.5) slide.
+  - The slab is held static until the prop moves >3px or tilts (a free slab creeps under big towers); then it is released and sleeping is switched off.
+  - The prop grips normally until grabbed, then its friction drops to 0 so it can be pulled from under the load.
+  - Sleeping stays on to stop tall stacks creeping, but every body is woken each frame during a drag and for 2s after, so blocks never hover over a removed support.
+  - Geometry and physics constants are emitted as `WORLD` / `PHYSICS` JSON in the page. A headless Matter.js check that reads them showed: no collapse standing for 30s, 100% collapse when the prop is pulled, and only local damage when any other bottom-row block is pulled (15–160 packages).
 - Python package names are PEP 503-normalized. Pyproject.toml parsing is regex-based (no TOML library dependency).
