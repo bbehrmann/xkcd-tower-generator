@@ -31,6 +31,8 @@ def _block_tooltip_data(block: BlockInfo) -> dict:
         "staleness": round(block.staleness_score * 100),
         "fragility": round(block.fragility_score * 100),
         "criticality": round(block.criticality_score * 100),
+        "ai_note": block.ai_note,
+        "heuristic_risk": block.heuristic_risk_level,
     }
     if block.days_since_update:
         current_year = datetime.now(timezone.utc).year
@@ -42,8 +44,15 @@ def generate_html_tower(
     blocks: list[BlockInfo],
     output_path: str = "dependency_tower.html",
     title: str = "YOUR PROJECT",
+    caption: list[str] | None = None,
+    ai_summary: str = "",
 ) -> str:
-    """Generate a standalone interactive HTML file with Matter.js physics tower."""
+    """Generate a standalone interactive HTML file with Matter.js physics tower.
+
+    ``caption`` (annotation lines for the featured block) and ``ai_summary``
+    come from the optional AI review; without them the template annotation
+    is used and the AI section is omitted.
+    """
     if not blocks:
         return ""
 
@@ -137,6 +146,7 @@ def generate_html_tower(
                     "name": block.name,
                     "maintainers": block.maintainer_count,
                     "days": block.days_since_update,
+                    "lines": list(caption or []),
                 }
 
             x += block_w_px + BLOCK_GAP
@@ -174,6 +184,15 @@ def generate_html_tower(
     nebraska_section = "\n".join(nebraska_html_parts) if nebraska_html_parts else (
         '<div style="color:#999; font-size:12px;">No critical risks found</div>'
     )
+
+    ai_section = ""
+    if ai_summary:
+        ai_section = (
+            '<div class="sidebar-section">\n'
+            '      <h3>AI Review</h3>\n'
+            f'      <div class="ai-summary">{html.escape(ai_summary)}</div>\n'
+            '    </div>'
+        )
 
     # Annotation data — escape '</' to prevent </script> injection
     def _safe_json(obj):
@@ -260,6 +279,9 @@ def generate_html_tower(
     padding: 6px 0; font-size: 12px; border-bottom: 1px solid #f0f0f0;
   }}
   .nebraska-item:last-child {{ border-bottom: none; }}
+  .ai-note {{ margin-top: 12px; font-size: 12px; line-height: 1.5; color: #555; }}
+  .ai-note:empty {{ display: none; }}
+  .ai-summary {{ font-size: 12px; line-height: 1.6; color: #555; }}
   #tooltip {{
     display: none; position: fixed;
     background: rgba(30,30,30,0.92); color: white;
@@ -302,7 +324,10 @@ def generate_html_tower(
         <div class="metric"><div class="label">Criticality</div><div class="value" id="m-criticality">&mdash;</div></div>
         <div class="metric"><div class="label">Days Stale</div><div class="value" id="m-days">&mdash;</div></div>
       </div>
+      <div class="ai-note" id="detail-note"></div>
     </div>
+
+    {ai_section}
 
     <div class="sidebar-section">
       <h3>Nebraska Alert &mdash; Top Risks</h3>
@@ -452,6 +477,7 @@ def generate_html_tower(
   var mFragility = document.getElementById('m-fragility');
   var mCriticality = document.getElementById('m-criticality');
   var mDays = document.getElementById('m-days');
+  var detailNote = document.getElementById('detail-note');
 
   function formatDownloads(n) {{
     if (!n) return '\u2014';
@@ -552,7 +578,9 @@ def generate_html_tower(
         ctx.textAlign = 'left';
 
         var lines = [];
-        if (ANNOTATION.maintainers <= 1 && ANNOTATION.days > 365) {{
+        if (ANNOTATION.lines && ANNOTATION.lines.length) {{
+          lines = ANNOTATION.lines;
+        }} else if (ANNOTATION.maintainers <= 1 && ANNOTATION.days > 365) {{
           var yearsAgo = Math.floor(ANNOTATION.days / 365);
           lines = ['A PROJECT SOME RANDOM PERSON', 'HAS BEEN THANKLESSLY', 'MAINTAINING SINCE ~' + (CURRENT_YEAR - yearsAgo)];
         }} else if (ANNOTATION.maintainers <= 1) {{
@@ -634,6 +662,11 @@ def generate_html_tower(
         mFragility.textContent = info.fragility + '%';
         mCriticality.textContent = info.criticality + '%';
         mDays.textContent = info.days_since_update || '\u2014';
+        var note = info.ai_note || '';
+        if (info.heuristic_risk) {{
+          note = 'AI review changed risk from ' + info.heuristic_risk + '. ' + note;
+        }}
+        detailNote.textContent = note ? '\U0001F916 ' + note : '';
       }}
     }}
 
@@ -669,7 +702,7 @@ def generate_html_tower(
 </body>
 </html>"""
 
-    with open(output_path, "w") as f:
+    with open(output_path, "w", encoding="utf-8") as f:
         f.write(full_html)
 
     return output_path

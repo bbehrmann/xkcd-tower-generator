@@ -17,6 +17,7 @@ xkcd-tower /path/to/project
 xkcd-tower . --html -o tower.html
 xkcd-tower . --text-only
 xkcd-tower . --no-fetch --text   # skip registry API calls
+xkcd-tower . --html --ai         # Claude review (pip install -e '.[ai]')
 ```
 
 No test suite or linter is configured yet.
@@ -30,13 +31,14 @@ The pipeline flows through four stages, orchestrated by `cli.py`:
 2. **Fetch** (`registry.py`): `fetch_all_metadata()` hits PyPI/npm APIs to get `PackageMetadata` (maintainer count, last update, downloads, size). Rate-limited sequentially. Skippable with `--no-fetch`.
 
 3. **Score & Layout** (`scoring.py`): `score_all()` computes per-package risk scores (staleness, fragility, criticality) and `assign_tower_positions()` arranges blocks into a pyramid — widest layer at bottom holds most critical/fragile packages.
+   - Optional **AI review** (`ai.py`, `--ai`): `score_all(refine=...)` calls a hook after scoring and before layout. `analyze_blocks()` makes one `claude-opus-5-5` request (JSON-schema structured output, server-side refusal fallback) and returns `AIInsights` (risk overrides + notes, featured "Nebraska" package, caption lines, summary). Names are validated against the block list; any failure returns `None` and the heuristics stand. `apply_insights()` sets `risk_level`, `ai_note`, and `heuristic_risk_level` (only when changed).
 
 4. **Render**: Three output backends:
    - `visualize.py` → matplotlib PNG with `plt.xkcd()` style
    - `html_tower.py` → standalone HTML with Matter.js physics canvas + sidebar detail panel + hover tooltips (blocks are draggable)
    - `visualize.py:generate_text_report()` → terminal text report
 
-Key data flow: `DependencyInfo` → `PackageMetadata` → `BlockInfo` (with scores + tower position) → output.
+Key data flow: `DependencyInfo` → `PackageMetadata` → `BlockInfo` (with scores + tower position, optionally AI-adjusted) → output. Renderers take optional `caption` / `ai_summary` arguments.
 
 ## Key Design Details
 

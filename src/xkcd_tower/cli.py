@@ -23,6 +23,7 @@ def main():
               xkcd-tower . --output tower.png --text
               xkcd-tower /my/node/app --html -o tower.html
               xkcd-tower /my/node/app --title "My App" --text-only
+              xkcd-tower . --html --ai          # Claude reviews the risk scores
         """),
     )
     parser.add_argument(
@@ -61,6 +62,23 @@ def main():
         "--no-fetch",
         action="store_true",
         help="Skip fetching metadata from registries (use defaults)",
+    )
+    parser.add_argument(
+        "--ai",
+        action="store_true",
+        help="Have Claude review risk levels, pick the 'Nebraska' block, and "
+             "write the caption (needs `pip install -e '.[ai]'` and Anthropic credentials)",
+    )
+    parser.add_argument(
+        "--ai-model",
+        default=None,
+        help="Claude model for --ai (default: claude-opus-5-5)",
+    )
+    parser.add_argument(
+        "--ai-effort",
+        choices=["low", "medium", "high", "xhigh", "max"],
+        default=None,
+        help="Reasoning effort for --ai (default: medium)",
     )
     parser.add_argument(
         "--dpi",
@@ -104,12 +122,41 @@ def main():
         metadata = fetch_all_metadata(project_deps.all_deps, project_deps.ecosystem)
 
     # Step 3: Score and layout
+    insights = None
+    refine = None
+    if args.ai:
+        from . import ai
+
+        if args.no_fetch:
+            print("  Note: --ai works best with registry metadata; --no-fetch leaves it guessing.")
+
+        def refine(blocks):
+            nonlocal insights
+            print("\nAsking Claude to review the risk scores...")
+            insights = ai.analyze_blocks(
+                blocks,
+                project=title,
+                ecosystem=project_deps.ecosystem,
+                model=args.ai_model or ai.DEFAULT_MODEL,
+                effort=args.ai_effort or ai.DEFAULT_EFFORT,
+            )
+            if not insights:
+                print("  AI review unavailable; using heuristic scores.")
+                return None
+            changed = ai.apply_insights(blocks, insights)
+            print(f"  {changed} risk level(s) adjusted, "
+                  f"{len(insights.assessments)} package note(s), "
+                  f"featured block: {insights.nebraska or '(heuristic)'}")
+            return insights.nebraska
+
     print("\nScoring dependencies and building tower layout...")
-    blocks = score_all(project_deps, metadata)
+    blocks = score_all(project_deps, metadata, refine=refine)
+    caption = insights.caption if insights else None
+    ai_summary = insights.summary if insights else ""
 
     # Step 4: Output
     if args.text_report or args.text_only:
-        report = generate_text_report(blocks)
+        report = generate_text_report(blocks, ai_summary=ai_summary)
         print()
         print(report)
 
@@ -120,11 +167,15 @@ def main():
             if output_path == "dependency_tower.png":
                 output_path = "dependency_tower.html"
             print(f"\nGenerating interactive HTML tower: {output_path}")
-            output = generate_html_tower(blocks, output_path, title=title)
+            output = generate_html_tower(
+                blocks, output_path, title=title, caption=caption, ai_summary=ai_summary,
+            )
         else:
             output_path = args.output
             print(f"\nGenerating tower image: {output_path}")
-            output = generate_tower_image(blocks, output_path, title=title, dpi=args.dpi)
+            output = generate_tower_image(
+                blocks, output_path, title=title, dpi=args.dpi, caption=caption,
+            )
 
         if output:
             print(f"Tower saved to: {output}")

@@ -1,6 +1,7 @@
 """Score dependencies and determine tower block properties."""
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from .registry import PackageMetadata
 
@@ -41,6 +42,10 @@ class BlockInfo:
     # Display
     summary: str = ""
     label: str = ""
+
+    # Optional Claude review (see ai.py)
+    ai_note: str = ""
+    heuristic_risk_level: str = ""  # set only when the AI review changed risk_level
 
 
 def _clamp(val: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -155,7 +160,7 @@ def build_reverse_dep_map(
     return reverse
 
 
-def compute_proportional_widths(blocks: list[BlockInfo]) -> None:
+def compute_proportional_widths(blocks: list[BlockInfo], nebraska_name: str | None = None) -> None:
     """Set each block's width proportional to its package size.
 
     Uses a power curve (size^0.3) normalized to the median so that large
@@ -164,23 +169,22 @@ def compute_proportional_widths(blocks: list[BlockInfo]) -> None:
 
     The single smallest package gets an exaggerated narrow width to
     emphasize the "one tiny thing holding everything up" XKCD #2347 effect.
+    Pass ``nebraska_name`` to choose that package explicitly (e.g. from the
+    AI review); otherwise it is picked heuristically.
     """
     import statistics
 
-    sizes = [b.size_bytes for b in blocks if b.size_bytes > 0]
-    if not sizes:
+    if not blocks:
         return
 
     # Power curve: size^0.3 preserves dramatic differences while
     # preventing extreme outliers from dominating.
     POWER = 0.3
-    powered = [s ** POWER for s in sizes]
-    median_pow = statistics.median(powered)
-    if median_pow <= 0:
-        return
+    sizes = [b.size_bytes for b in blocks if b.size_bytes > 0]
+    median_pow = statistics.median(s ** POWER for s in sizes) if sizes else 0
 
     for b in blocks:
-        if b.size_bytes > 0:
+        if b.size_bytes > 0 and median_pow > 0:
             ratio = (b.size_bytes ** POWER) / median_pow
             b.block_width = max(MIN_BLOCK_WIDTH, min(MAX_BLOCK_WIDTH, ratio * DEFAULT_BLOCK_WIDTH))
         else:
@@ -191,7 +195,10 @@ def compute_proportional_widths(blocks: list[BlockInfo]) -> None:
     # Among critical-risk blocks, pick the stalest; fall back to highest
     # combined risk if nothing is critical.
     critical = [b for b in blocks if b.risk_level == "critical"]
-    if critical:
+    chosen = [b for b in blocks if b.name == nebraska_name]
+    if chosen:
+        nebraska = chosen[0]
+    elif critical:
         nebraska = max(critical, key=lambda b: b.staleness_score * 0.6 + b.fragility_score * 0.4)
     else:
         nebraska = max(blocks, key=lambda b: b.staleness_score * 0.6 + b.fragility_score * 0.4)
@@ -298,7 +305,14 @@ def assign_tower_positions(blocks: list[BlockInfo]) -> list[BlockInfo]:
 def score_all(
     project_deps,
     metadata: dict[str, PackageMetadata],
+    refine: Callable[[list[BlockInfo]], str | None] | None = None,
 ) -> list[BlockInfo]:
+    """Score every dependency and lay out the tower.
+
+    ``refine`` runs after per-package scoring and before layout. It may adjust
+    blocks in place and returns the name of the package to feature as the
+    "Nebraska" block, or None to keep the heuristic choice.
+    """
     direct_names = {d.name for d in project_deps.direct}
     reverse_deps = build_reverse_dep_map(metadata, direct_names)
 
@@ -311,6 +325,7 @@ def score_all(
         block = score_package(meta, dep.is_direct, reverse_deps, total_deps)
         blocks.append(block)
 
-    compute_proportional_widths(blocks)
+    nebraska_name = refine(blocks) if refine else None
+    compute_proportional_widths(blocks, nebraska_name)
     blocks = assign_tower_positions(blocks)
     return blocks

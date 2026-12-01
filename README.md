@@ -37,6 +37,9 @@ xkcd-tower . --text -o my-tower.png
 
 # Custom title and DPI
 xkcd-tower . --title "My App" --dpi 300
+
+# Have Claude review the risk scores (see "AI review" below)
+xkcd-tower . --html --ai
 ```
 
 ## Output Formats
@@ -65,6 +68,38 @@ Block widths are proportional to package size using a log scale normalized again
 
 The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Blocks start sleeping in place and wake on contact — click and drag any block to interact and the remaining blocks will react with realistic gravity, friction, and collisions. Pull out a foundation block to see the tower collapse.
 
+## AI Review (`--ai`)
+
+The heuristic scorer only sees numbers. It can't tell a *finished* ten-line
+utility that hasn't needed a release since 2016 from an abandoned project, and
+PyPI's "maintainer count" is just the number of distinct author/maintainer
+strings. With `--ai`, the scored packages are sent to Claude (default
+`claude-opus-5-5`) in a single structured-output request, which:
+
+- **Adjusts risk levels** where the heuristic is clearly wrong, with a
+  one-sentence reason (e.g. "finished, not abandoned", "organization-backed",
+  or "past supply-chain incident")
+- **Picks the real "Nebraska" block**, the load-bearing package most likely
+  carried by one volunteer, which is drawn narrowest and annotated
+- **Writes the XKCD-style caption** from that package's real facts
+- **Summarizes** where the project's risk actually sits
+
+Notes show in the HTML sidebar and the text report, and adjusted blocks say
+what the heuristic had originally said. If the SDK isn't installed, no
+credentials are configured, or the request fails, the tool warns and falls back to
+the heuristic output.
+
+```bash
+pip install -e '.[ai]'
+export ANTHROPIC_API_KEY=...        # or: ant auth login
+xkcd-tower . --html --ai
+xkcd-tower . --text-only --ai --ai-model claude-sonnet-5-5 --ai-effort low
+```
+
+Each run is one request. On Opus 5.5 that costs a few cents for a small
+project and roughly $0.25 for a lockfile with a few hundred packages. Only
+package names and registry metrics are sent, never your source code.
+
 ## Risk Levels
 
 - **Normal** — Well-maintained, multiple contributors
@@ -88,6 +123,7 @@ This is an early work in progress. The output is functional but there's plenty o
 
 - [requests](https://pypi.org/project/requests/) — for fetching package metadata from registries
 - [matplotlib](https://pypi.org/project/matplotlib/) — for generating XKCD-style PNG output
+- [anthropic](https://pypi.org/project/anthropic/) *(optional, `[ai]` extra)* — for the `--ai` review
 
 ## License
 
