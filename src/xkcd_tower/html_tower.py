@@ -60,14 +60,26 @@ def generate_html_tower(
     BLOCK_H_PX = 32
     BLOCK_GAP = 3
     PADDING = 60
-    DECK_H = 16          # the slab the whole tower stands on
     GROUND_H = 20
-    MIN_PROP_H = 4 * BLOCK_H_PX
-    TIP_SLOPE = 0.7      # drop/overhang: lets the slab tip ~35 degrees once the prop is gone
+    MIN_PIER_ROWS = 4
+    LEDGE = 0.5 * PX_PER_UNIT  # floor showing either side of the loose rows; also the prop's inset
+    TIP_SLOPE = 0.5      # pier height / overhang: room for the footing to tip ~27 degrees, past
+                         # PHYSICS.shatterAngle (20), once the prop is gone
 
-    # The featured "Nebraska" package is the narrowest block. Instead of
-    # sitting in the bottom row, it becomes the one prop holding up the
-    # overhanging end of the slab; everything else stacks on the slab.
+    # Everything on the page is a package. Loose blocks can't hold each other
+    # up (there's no tension in a stack), so pulling one block only drops what
+    # sits above it. To make the whole tower hang on one tiny package, the
+    # project's most critical packages are mortared into a rigid footing:
+    #
+    #   * the floor: the bottom row, glued into one beam the tower stands on;
+    #   * the pier: a column of glued blocks under the floor, left of the
+    #     tower's centre of mass;
+    #   * the prop: the "Nebraska" package (the narrowest block), drawn as a
+    #     thin post under the floor's overhanging right end.
+    #
+    # The centre of mass is past the pier, so the prop is load-bearing. Pull
+    # it and the footing tips over the pier's foot far enough for the loose
+    # blocks above to slide, and the mortar gives way as it falls.
     nebraska = min(blocks, key=lambda b: b.block_width)
     tower_blocks = [b for b in blocks if b is not nebraska]
 
@@ -76,23 +88,82 @@ def generate_html_tower(
         layers.setdefault(b.tower_layer, []).append(b)
     rows = [sorted(layers[k], key=lambda b: b.tower_column) for k in sorted(layers)]
 
-    # Cornerstones: put each row's two widest blocks at its ends. Narrow
-    # blocks are taller than they are wide and tip over at an unbraced row
-    # edge once physics is running; inside the row their neighbours brace them.
-    for i, row in enumerate(rows):
-        if len(row) >= 3:
-            widest = sorted(row, key=lambda b: b.block_width, reverse=True)[:2]
-            middle = [b for b in row if b not in widest]
-            rows[i] = [widest[0], *middle, widest[1]]
+    def _px(b: BlockInfo) -> float:
+        return b.block_width * PX_PER_UNIT
 
     def _row_px(row: list[BlockInfo]) -> float:
-        return sum(b.block_width * PX_PER_UNIT for b in row) + max(0, len(row) - 1) * BLOCK_GAP
+        return sum(_px(b) for b in row) + max(0, len(row) - 1) * BLOCK_GAP
 
-    max_layer_px = max((_row_px(r) for r in rows), default=PX_PER_UNIT)
-    neb_w = nebraska.block_width * PX_PER_UNIT
+    def _pack(items: list[BlockInfo], budget: float) -> list[list[BlockInfo]]:
+        packed: list[list[BlockInfo]] = []
+        for b in items:
+            if packed and _row_px(packed[-1]) + BLOCK_GAP + _px(b) <= budget:
+                packed[-1].append(b)
+            else:
+                packed.append([b])
+        return packed
+
+    # The floor is the widest (bottom) row; the pier and the loose tower are
+    # filled from the remaining blocks, most critical first.
+    floor = list(rows[0]) if rows else []
+    rest = [b for row in rows[1:] for b in row]
+    if not rest and len(floor) > 1:
+        rest = [floor.pop()]
+    floor_px = _row_px(floor) if floor else PX_PER_UNIT
+    pier_budget = max(0.25 * floor_px, PX_PER_UNIT)
+    margin = max(40.0, 0.18 * (floor_px + 60))
+
     ANNOTATION_MARGIN = 260  # right-side space for annotation text
-    canvas_w = int(max_layer_px + PADDING * 2 + ANNOTATION_MARGIN)
-    center_x = PADDING + max_layer_px / 2
+    canvas_w = int(floor_px + PADDING * 2 + ANNOTATION_MARGIN)
+    center_x = PADDING + floor_px / 2
+    floor_left = center_x - floor_px / 2
+    floor_right = center_x + floor_px / 2
+    neb_w = nebraska.block_width * PX_PER_UNIT
+
+    def _plan(n_pier_rows: int):
+        """Split ``rest`` into pier and tower rows; place the pier's right edge."""
+        # The pier is built from blocks that fit its width; wide ones stay in
+        # the loose tower, where they make good cornerstones.
+        fits = [b for b in rest if _px(b) <= pier_budget] or rest
+        pier_rows = _pack(fits, pier_budget)[:n_pier_rows]
+        in_pier = {id(b) for r in pier_rows for b in r}
+        # Loose rows stop short of the floor's ends, so a block knocked off
+        # the edge lands on the floor instead of dropping past it onto the prop.
+        tower_rows = sorted(_pack([b for b in rest if id(b) not in in_pier], floor_px - 2 * LEDGE),
+                            key=_row_px, reverse=True)
+        # Floor and tower are centred; the pier hangs off its right edge
+        # (``pivot``). Put the pivot ``margin`` left of the centre of mass of
+        # the whole thing, which itself depends on where the pier is, but
+        # never so far left that the pier sticks out past the floor.
+        fixed = sum(_row_px(r) for r in tower_rows) + floor_px
+        pier = [_row_px(r) for r in pier_rows]
+        lowest = floor_left + max(pier, default=0)
+        pivot = center_x - margin
+        for _ in range(8):
+            moment = fixed * center_x + sum(w * (pivot - w / 2) for w in pier)
+            pivot = max(lowest, moment / (fixed + sum(pier)) - margin)
+        return pier_rows, tower_rows, pivot
+
+    n_pier = MIN_PIER_ROWS
+    for _ in range(6):
+        pier_rows, tower_rows, pivot = _plan(n_pier)
+        wanted = max(MIN_PIER_ROWS, math.ceil(TIP_SLOPE * (floor_right - pivot) / BLOCK_H_PX))
+        if wanted == n_pier:
+            break
+        n_pier = wanted
+    pier_rows, tower_rows, pivot = _plan(n_pier)
+    if not floor:
+        pier_rows = []
+    prop_h = len(pier_rows) * BLOCK_H_PX
+
+    # Cornerstones: put each loose row's two widest blocks at its ends. Narrow
+    # blocks are taller than they are wide and tip over at an unbraced row
+    # edge once physics is running; inside the row their neighbours brace them.
+    for i, row in enumerate(tower_rows):
+        if len(row) >= 3:
+            widest = sorted(row, key=_px, reverse=True)[:2]
+            middle = [b for b in row if b not in widest]
+            tower_rows[i] = [widest[0], *middle, widest[1]]
 
     def _block_entry(block: BlockInfo, cx: float, cy: float, w: float, h: float) -> dict:
         return {
@@ -109,52 +180,56 @@ def generate_html_tower(
             "info": _block_tooltip_data(block),
         }
 
-    # Lay the rows out with y measured up from the slab's top surface; they
-    # are shifted into canvas coordinates once the drop height is known.
-    # Rows touch (no vertical gap) so waking the physics doesn't drop every
-    # row onto the one below.
+    # Vertical datums (y grows downward). Rows touch (no vertical gap) so
+    # waking the physics doesn't drop every row onto the one below.
+    n_levels = len(pier_rows) + (1 if floor else 0) + len(tower_rows)
+    canvas_h = int(n_levels * BLOCK_H_PX + PADDING * 2 + 120)
+    ground_top = canvas_h - PADDING
+
+    def _level_y(level: int) -> float:
+        return round(ground_top - (level + 0.5) * BLOCK_H_PX, 1)
+
     block_data_list = []
-    for layer_idx, row in enumerate(rows):
+    for level, row in enumerate(pier_rows):
+        x = pivot - _row_px(row)
+        for block in row:
+            e = _block_entry(block, x + _px(block) / 2, _level_y(level), _px(block), BLOCK_H_PX)
+            e["foundation"] = "pier"
+            e["foot"] = level == 0
+            block_data_list.append(e)
+            x += _px(block) + BLOCK_GAP
+    level = len(pier_rows)
+    x = floor_left
+    for block in floor:
+        e = _block_entry(block, x + _px(block) / 2, _level_y(level), _px(block), BLOCK_H_PX)
+        if pier_rows:
+            e["foundation"] = "floor"
+        block_data_list.append(e)
+        x += _px(block) + BLOCK_GAP
+    for i, row in enumerate(tower_rows):
+        level = len(pier_rows) + 1 + i
         x = center_x - _row_px(row) / 2
         for block in row:
-            block_w_px = block.block_width * PX_PER_UNIT
             # Slight horizontal wobble for a hand-stacked feel
             rng = random.Random(hash(block.name) % 2**31)
             bx = x + rng.uniform(-1.2, 1.2)
             block_data_list.append(_block_entry(
-                block, bx + block_w_px / 2, -(layer_idx + 0.5) * BLOCK_H_PX, block_w_px, BLOCK_H_PX))
-            x += block_w_px + BLOCK_GAP
+                block, bx + _px(block) / 2, _level_y(level), _px(block), BLOCK_H_PX))
+            x += _px(block) + BLOCK_GAP
 
-    # --- Slab, cliff, and prop ---
-    # The slab (deck) is dynamic. Its left part rests on a cliff; its right
-    # part overhangs a drop and rests only on the Nebraska prop. The cliff
-    # edge sits left of the centre of mass of slab + tower, so the prop is
-    # load-bearing: pull it and the slab tips off the cliff edge. The drop is
-    # deep enough for the slab to tip past the angle where blocks slide, so
-    # the tower avalanches off rather than riding the slab down intact.
-    plat_w = max_layer_px + 60
-    plat_x = center_x
-    deck_left = plat_x - plat_w / 2
-    deck_right = plat_x + plat_w / 2
-
-    mass = [(e["width"] * e["height"], e["x"]) for e in block_data_list]
-    mass.append((plat_w * DECK_H, plat_x))
-    com_x = sum(m * x for m, x in mass) / sum(m for m, _ in mass)
-    cliff_edge = max(deck_left + 40, com_x - max(40.0, 0.18 * plat_w))
-    prop_x = deck_right - 8 - neb_w / 2
-    prop_h = max(MIN_PROP_H, TIP_SLOPE * (deck_right - cliff_edge))
-
-    # Vertical datums (y grows downward)
-    canvas_h = int(len(rows) * BLOCK_H_PX + DECK_H + prop_h + PADDING * 2 + 120)
-    ground_top = canvas_h - PADDING          # lower ground, under the overhang
-    deck_bottom = ground_top - prop_h        # top of the cliff and of the prop
-    deck_top = deck_bottom - DECK_H
-    for e in block_data_list:
-        e["y"] = round(deck_top + e["y"], 1)
-
-    nebraska_entry = _block_entry(nebraska, prop_x, deck_bottom + prop_h / 2, neb_w, round(prop_h, 1))
-    nebraska_entry["prop"] = True
+    if pier_rows:
+        nebraska_entry = _block_entry(nebraska, floor_right - LEDGE - neb_w / 2,
+                                      ground_top - prop_h / 2, neb_w, prop_h)
+        nebraska_entry["prop"] = True
+    else:
+        # Too few packages for a footing: the featured block just sits at the
+        # end of the bottom row.
+        nebraska_entry = _block_entry(nebraska, floor_right + BLOCK_GAP + neb_w / 2,
+                                      _level_y(0), neb_w, BLOCK_H_PX)
     block_data_list.append(nebraska_entry)
+
+    plat_x = center_x
+    plat_w = floor_px + 60
 
     annotation_target = {
         "cx": nebraska_entry["x"],
@@ -165,12 +240,7 @@ def generate_html_tower(
         "lines": list(caption or []),
     }
 
-    cliff_bottom = ground_top + GROUND_H
     world = {
-        "deck": {"x": round(plat_x, 1), "y": round(deck_bottom - DECK_H / 2, 1),
-                 "w": round(plat_w, 1), "h": DECK_H},
-        "cliff": {"x": round((cliff_edge - 20) / 2, 1), "y": round((deck_bottom + cliff_bottom) / 2, 1),
-                  "w": round(cliff_edge + 20, 1), "h": round(cliff_bottom - deck_bottom, 1)},
         "ground": {"x": round(canvas_w / 2, 1), "y": round(ground_top + GROUND_H / 2, 1),
                    "w": canvas_w + 40, "h": GROUND_H},
     }
@@ -178,12 +248,22 @@ def generate_html_tower(
         "gravity": 1.5,
         "positionIterations": 20,
         "velocityIterations": 10,
-        # Blocks start sliding at ~27 degrees, well short of how far the slab
-        # tips, so a pulled prop brings the tower down rather than tilting it.
+        # Blocks start sliding at ~27 degrees, well short of how far the
+        # footing tips, so a pulled prop brings the tower down rather than
+        # tilting it.
         "block": {"friction": 0.5, "frictionStatic": 0.6, "restitution": 0.05, "density": 0.005},
         # The prop grips like any block until grabbed; see 'startdrag'.
         "prop": {"friction": 0.8, "frictionStatic": 1.0, "restitution": 0.05, "density": 0.005},
-        "deck": {"friction": 0.8, "frictionStatic": 1.0, "restitution": 0.0, "density": 0.005},
+        # The glued pier + floor, and the ground it stands on.
+        "foundation": {"friction": 0.8, "frictionStatic": 1.0, "restitution": 0.0},
+        "ground": {"friction": 0.8, "frictionStatic": 1.0},
+        # The mortar gives way once the footing has tipped this far (radians).
+        "shatterAngle": 0.35,
+        # The footing is let go once the prop (held until grabbed) has moved
+        # this far (px) or turned this much (radians). A real pull blows past
+        # both at once; a nudge while grabbing it doesn't.
+        "releaseMove": 12,
+        "releaseAngle": 0.15,
     }
 
     # Summary stats
@@ -398,29 +478,158 @@ def generate_html_tower(
   var PHYSICS = {physics_json};
   var CURRENT_YEAR = {current_year};
 
-  // --- Matter.js setup ---
-  var Engine = Matter.Engine,
-      Render = Matter.Render,
+  // --- Physics (physics:begin) ---
+  // Builds the world from BLOCK_DATA / WORLD / PHYSICS. It doesn't touch the
+  // page, so a headless check can run exactly this code.
+  var FOUNDATION_CATEGORY = 0x0002;  // every other body is in the default 0x0001
+
+  function buildTower(Matter, BLOCK_DATA, WORLD, PHYSICS, CANVAS_W, CANVAS_H) {{
+    var Engine = Matter.Engine, Bodies = Matter.Bodies, Body = Matter.Body,
+        Sleeping = Matter.Sleeping, Composite = Matter.Composite,
+        Events = Matter.Events, Vertices = Matter.Vertices, Bounds = Matter.Bounds;
+
+    // Bodies start asleep so the tower holds still until someone touches it.
+    var engine = Engine.create({{
+      gravity: {{ x: 0, y: PHYSICS.gravity }},
+      enableSleeping: true,
+    }});
+    // Extra solver passes keep tall stacks from jittering apart.
+    engine.positionIterations = PHYSICS.positionIterations;
+    engine.velocityIterations = PHYSICS.velocityIterations;
+
+    var g = WORLD.ground;
+    var hidden = {{ visible: false }};
+    Composite.add(engine.world, [
+      Bodies.rectangle(g.x, g.y, g.w, g.h, Object.assign({{
+        isStatic: true, label: '__ground__',
+        render: {{ fillStyle: '#AAAAAA', strokeStyle: '#555555', lineWidth: 2 }},
+      }}, PHYSICS.ground)),
+      Bodies.rectangle(-10, CANVAS_H / 2, 20, CANVAS_H * 2, {{ isStatic: true, render: hidden, label: '__wall__' }}),
+      Bodies.rectangle(CANVAS_W + 10, CANVAS_H / 2, 20, CANVAS_H * 2, {{ isStatic: true, render: hidden, label: '__wall__' }}),
+      // Catches anything that falls off the end of the ground.
+      Bodies.rectangle(CANVAS_W / 2, CANVAS_H + 50, CANVAS_W * 3, 100, {{ isStatic: true, render: hidden, label: '__floor__' }}),
+    ]);
+
+    function makeBlock(b, x, y, extra) {{
+      var body = Bodies.rectangle(x, y, b.width, b.height, Object.assign({{
+        render: {{ fillStyle: b.color, strokeStyle: b.edge, lineWidth: 1.5 }},
+        label: b.id,
+      }}, b.prop ? PHYSICS.prop : PHYSICS.block, extra || {{}}));
+      body._blockData = b;
+      return body;
+    }}
+
+    // One entry per package: either a body of its own, or a part of the
+    // glued foundation (then its `parent` is the foundation body).
+    var blocks = [], loose = [], glued = [];
+    BLOCK_DATA.forEach(function(b) {{
+      var body = makeBlock(b, b.x, b.y, b.foundation ? {{}} : {{ isSleeping: true }});
+      blocks.push(body);
+      (b.foundation ? glued : loose).push(body);
+    }});
+    Composite.add(engine.world, loose);
+
+    // The pier and floor, mortared into one rigid body. Its blocks can't be
+    // pulled out (the mouse ignores its collision category) until it breaks
+    // apart. It's held fixed while the prop stands: under a big tower the
+    // solver lets a free footing creep, which would slowly walk the prop out
+    // by itself. Created dynamic first so setStatic(false) can restore its
+    // mass later.
+    var foundation = null;
+    if (glued.length) {{
+      foundation = Body.create(Object.assign({{
+        parts: glued, label: '__foundation__',
+        collisionFilter: {{ group: 0, category: FOUNDATION_CATEGORY, mask: 0xFFFFFFFF }},
+      }}, PHYSICS.foundation));
+      Composite.add(engine.world, foundation);
+      Body.setStatic(foundation, true);
+    }}
+    var prop = loose.filter(function(b) {{ return b._blockData.prop; }})[0] || null;
+
+    // The prop is held in place as well. Under a held footing nothing
+    // actually bears down on it, so a free prop would be shoved aside by the
+    // first block that tumbles against it. Grabbing it lets it go.
+    if (prop) Body.setStatic(prop, true);
+    function freeProp() {{
+      if (!prop || !prop.isStatic) return;
+      Body.setStatic(prop, false);
+      Sleeping.set(prop, false);
+    }}
+
+    function release() {{
+      if (foundation && foundation.isStatic) Body.setStatic(foundation, false);
+    }}
+
+    // A glued block becomes a body of its own, carrying on as it was moving.
+    function unglue(part) {{
+      var base = part.parent;
+      var v = Body.getVelocity(base), w = Body.getAngularVelocity(base);
+      var rx = part.position.x - base.position.x, ry = part.position.y - base.position.y;
+      var body = makeBlock(part._blockData, part.position.x, part.position.y, {{ angle: base.angle }});
+      Body.setVelocity(body, {{ x: v.x - w * ry, y: v.y + w * rx }});
+      Body.setAngularVelocity(body, w);
+      blocks[blocks.indexOf(part)] = body;
+      Composite.add(engine.world, body);
+      return body;
+    }}
+
+    // The mortar gives way: every glued block goes its own way.
+    function shatter() {{
+      if (!foundation) return;
+      foundation.parts.slice(1).forEach(unglue);
+      Composite.remove(engine.world, foundation);
+      foundation = null;
+    }}
+
+    function wakeAll() {{
+      Composite.allBodies(engine.world).forEach(function(body) {{
+        if (!body.isStatic) Sleeping.set(body, false);
+      }});
+    }}
+
+    Events.on(engine, 'afterUpdate', function() {{
+      // Once the prop moves (pulled out, or knocked by a thrown block) the
+      // footing has lost the support under its overhang: let it go, turn
+      // sleeping off, and let the whole tower come down.
+      if (foundation && foundation.isStatic && prop) {{
+        var moved = Math.hypot(prop.position.x - prop._blockData.x, prop.position.y - prop._blockData.y);
+        if (moved > PHYSICS.releaseMove || Math.abs(prop.angle) > PHYSICS.releaseAngle) {{
+          release();
+          engine.enableSleeping = false;
+          wakeAll();
+        }}
+      }}
+      // A footing tipping over doesn't stay in one piece.
+      if (foundation && Math.abs(foundation.angle) > PHYSICS.shatterAngle) shatter();
+    }});
+
+    // The block (glued or loose) under a point, if any.
+    function blockAt(point) {{
+      for (var i = 0; i < blocks.length; i++) {{
+        var p = blocks[i];
+        if (Bounds.contains(p.bounds, point) && Vertices.contains(p.vertices, point)) return p;
+      }}
+      return null;
+    }}
+
+    return {{
+      engine: engine, blocks: blocks, prop: prop,
+      wakeAll: wakeAll, blockAt: blockAt, freeProp: freeProp,
+      foundation: function() {{ return foundation; }},
+    }};
+  }}
+  // --- (physics:end) ---
+
+  var Render = Matter.Render,
       Runner = Matter.Runner,
-      Bodies = Matter.Bodies,
-      Body = Matter.Body,
-      Sleeping = Matter.Sleeping,
       Composite = Matter.Composite,
       Mouse = Matter.Mouse,
       MouseConstraint = Matter.MouseConstraint,
-      Events = Matter.Events,
-      Query = Matter.Query;
+      Events = Matter.Events;
 
   var canvas = document.getElementById('tower-canvas');
-
-  // Bodies start asleep so the tower holds still until someone touches it.
-  var engine = Engine.create({{
-    gravity: {{ x: 0, y: PHYSICS.gravity }},
-    enableSleeping: true,
-  }});
-  // Extra solver passes keep tall stacks from jittering apart.
-  engine.positionIterations = PHYSICS.positionIterations;
-  engine.velocityIterations = PHYSICS.velocityIterations;
+  var tower = buildTower(Matter, BLOCK_DATA, WORLD, PHYSICS, CANVAS_W, CANVAS_H);
+  var engine = tower.engine;
 
   var render = Render.create({{
     canvas: canvas,
@@ -434,59 +643,12 @@ def generate_html_tower(
     }}
   }});
 
-  // --- Ground, cliff, and the slab the tower stands on ---
-  // The slab rests on the cliff at its left and on the Nebraska prop at its
-  // overhanging right end. The tower's centre of mass is past the cliff
-  // edge, so the prop is load-bearing.
-  var GROUND_STYLE = {{ fillStyle: '#AAAAAA', strokeStyle: '#555555', lineWidth: 2 }};
-  function rect(r, opts) {{ return Bodies.rectangle(r.x, r.y, r.w, r.h, opts); }}
-  var ground = rect(WORLD.ground, {{ isStatic: true, render: GROUND_STYLE, label: '__ground__' }});
-  var cliff = rect(WORLD.cliff, {{ isStatic: true, render: GROUND_STYLE, label: '__cliff__' }});
-  var deck = rect(WORLD.deck, Object.assign(
-    {{ render: GROUND_STYLE, label: '__deck__' }}, PHYSICS.deck));
-  // Held fixed while the prop is in place: under a big tower the solver lets
-  // a free slab creep, which would slowly walk the prop out by itself.
-  // Created dynamic first so setStatic(false) can restore its mass later.
-  Body.setStatic(deck, true);
-
-  // Invisible walls
-  var wallL = Bodies.rectangle(-10, CANVAS_H / 2, 20, CANVAS_H * 2, {{
-    isStatic: true, render: {{ visible: false }}, label: '__wall__',
-  }});
-  var wallR = Bodies.rectangle(CANVAS_W + 10, CANVAS_H / 2, 20, CANVAS_H * 2, {{
-    isStatic: true, render: {{ visible: false }}, label: '__wall__',
-  }});
-  // Floor below ground to catch falling blocks
-  var floor = Bodies.rectangle(CANVAS_W / 2, CANVAS_H + 50, CANVAS_W * 3, 100, {{
-    isStatic: true, render: {{ visible: false }}, label: '__floor__',
-  }});
-
-  Composite.add(engine.world, [ground, cliff, deck, wallL, wallR, floor]);
-
-  // --- Create block bodies as sleeping (not static) ---
-  // Sleeping bodies stay still until woken. This avoids the explosive
-  // overlap-resolution that happens when switching many bodies from static
-  // to dynamic at once.
-  var blockBodies = [];
-  BLOCK_DATA.forEach(function(b) {{
-    var body = Bodies.rectangle(b.x, b.y, b.width, b.height, Object.assign({{
-      render: {{
-        fillStyle: b.color,
-        strokeStyle: b.edge,
-        lineWidth: 1.5,
-      }},
-      label: b.id,
-      isSleeping: true,
-    }}, b.prop ? PHYSICS.prop : PHYSICS.block));
-    body._blockData = b;
-    blockBodies.push(body);
-    Composite.add(engine.world, body);
-  }});
-
   // --- Mouse interaction ---
   var mouse = Mouse.create(render.canvas);
   var mouseConstraint = MouseConstraint.create(engine, {{
     mouse: mouse,
+    // Loose blocks only: the mortared footing can't be grabbed.
+    collisionFilter: {{ group: 0, category: 0x0001, mask: 0x0001 }},
     constraint: {{
       stiffness: 0.2,
       render: {{ visible: false }},
@@ -495,11 +657,13 @@ def generate_html_tower(
   Composite.add(engine.world, mouseConstraint);
   render.mouse = mouse;
 
-  function wakeAll() {{
-    Composite.allBodies(engine.world).forEach(function(body) {{
-      if (!body.isStatic) Sleeping.set(body, false);
-    }});
+  // Grabbing the prop lets it go, just before the mouse picks it up (Matter's
+  // own listener, added above, has already updated mouse.position).
+  function onPress() {{
+    if (tower.prop && tower.blockAt(mouse.position) === tower.prop) tower.freeProp();
   }}
+  canvas.addEventListener('mousedown', onPress);
+  canvas.addEventListener('touchstart', onPress);
 
   // The prop grips like any block until someone grabs it; then it slides
   // free (contact friction is the lower of the two bodies' values), so it
@@ -518,22 +682,7 @@ def generate_html_tower(
   var wakeUntil = 0;
   Events.on(engine, 'beforeUpdate', function() {{
     if (mouseConstraint.body) wakeUntil = engine.timing.timestamp + 2000;
-    if (engine.timing.timestamp < wakeUntil) wakeAll();
-  }});
-
-  // Once the prop moves (pulled out, or knocked by a thrown block) the slab
-  // is no longer held up at its overhanging end: release it, turn sleeping
-  // off, and let the whole tower go.
-  var propBody = blockBodies.filter(function(b) {{ return b._blockData.prop; }})[0];
-  Events.on(engine, 'afterUpdate', function() {{
-    if (!deck.isStatic || !propBody) return;
-    var moved = Math.hypot(propBody.position.x - propBody._blockData.x,
-                           propBody.position.y - propBody._blockData.y);
-    if (moved > 3 || Math.abs(propBody.angle) > 0.05) {{
-      Body.setStatic(deck, false);
-      engine.enableSleeping = false;
-      wakeAll();
-    }}
+    if (engine.timing.timestamp < wakeUntil) tower.wakeAll();
   }});
 
   // --- Sidebar and tooltip DOM references ---
@@ -593,13 +742,12 @@ def generate_html_tower(
     ctx.fillText(TITLE, cx, topY - 4);
     ctx.restore();
 
-    // Draw block labels
-    blockBodies.forEach(function(body) {{
-      if (!body._blockData) return;
+    // Draw block labels (a glued block turns with the foundation it's part of)
+    tower.blocks.forEach(function(body) {{
       var b = body._blockData;
       ctx.save();
       ctx.translate(body.position.x, body.position.y);
-      ctx.rotate(body.angle);
+      ctx.rotate(body.parent.angle);
       var fontSize = Math.min(10, Math.max(6, b.width / 7));
       ctx.font = (b.risk === 'critical' ? 'bold ' : '') + fontSize + "px 'Comic Neue', 'Comic Sans MS', cursive";
       ctx.fillStyle = '#333';
@@ -615,8 +763,8 @@ def generate_html_tower(
     // (which is at the far right of its layer) rightward to the text.
     if (ANNOTATION) {{
       var annBody = null;
-      blockBodies.forEach(function(b) {{
-        if (b._blockData && b._blockData.info && b._blockData.info.name === ANNOTATION.name) {{
+      tower.blocks.forEach(function(b) {{
+        if (b._blockData.info && b._blockData.info.name === ANNOTATION.name) {{
           annBody = b;
         }}
       }});
@@ -693,16 +841,7 @@ def generate_html_tower(
 
     // --- Hover detection (runs each frame inside the single afterRender) ---
     var mousePos = mouse.position;
-    var bodies = Composite.allBodies(engine.world);
-    var found = Query.point(bodies, mousePos);
-    var newHovered = null;
-
-    for (var i = 0; i < found.length; i++) {{
-      if (found[i]._blockData) {{
-        newHovered = found[i];
-        break;
-      }}
-    }}
+    var newHovered = tower.blockAt(mousePos);
 
     if (newHovered !== hoveredBody) {{
       if (hoveredBody && hoveredBody._blockData) {{
@@ -755,6 +894,12 @@ def generate_html_tower(
       tooltip.appendChild(document.createTextNode('Maintainers: ' + info.maintainers));
       tooltip.appendChild(document.createElement('br'));
       tooltip.appendChild(document.createTextNode('Last updated: ' + (info.last_updated_year ? '~' + info.last_updated_year : 'Unknown')));
+      if (hoveredBody.parent !== hoveredBody) {{
+        tooltip.appendChild(document.createElement('br'));
+        var mortar = document.createElement('em');
+        mortar.textContent = 'Mortared into the footing';
+        tooltip.appendChild(mortar);
+      }}
       tooltip.style.display = 'block';
       tooltip.style.left = (mx + 14) + 'px';
       tooltip.style.top = (my - 10) + 'px';

@@ -66,9 +66,9 @@ Block widths are proportional to package size using a log scale normalized again
 
 ## Interactive Physics (HTML output)
 
-The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Click and drag any block; the rest react with gravity, friction, and collisions.
+The `--html` output uses [Matter.js](https://brm.io/matter-js/) for 2D physics simulation. Click and drag a block; the rest react with gravity, friction, and collisions.
 
-The tower is built the way the comic draws it: the whole thing stands on a slab hanging out over a drop, and the only thing holding up the overhang is one thin prop, the project's "Nebraska" package (the one the caption points at). Pull a normal block and you get some local damage. Pull the prop and the slab tips off the cliff and takes the entire tower with it.
+Everything on the page is one of your packages. The most critical ones are mortared into a footing: the bottom row is a floor, standing on a pier of packages on one side and, on the other, on one thin post, the project's "Nebraska" package (the one the caption points at). The tower's weight sits past the pier, so that post is load-bearing. Pull a loose block and you get some local damage; the mortared footing won't budge. Pull the Nebraska package and the footing tips over the pier, the mortar gives way, and the entire tower comes down.
 
 ## AI Review (`--ai`)
 
